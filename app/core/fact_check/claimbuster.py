@@ -90,7 +90,7 @@ class ClaimBusterClient:
             return self._unavailable_score(text, language, f"HTTP {status}")
         except Exception as e:
             logger.error(f"ClaimBuster API call failed: {e}")
-            return self._unavailable_score(text, language, "check unavailable")
+            return self._unavailable_score(text, language, str(e))
     
     def score_claims_batch(self, texts: List[str], language: str = "en") -> List[Dict[str, Any]]:
         """

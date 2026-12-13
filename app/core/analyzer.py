@@ -224,8 +224,12 @@ class SocialMediaAnalyzer:
             return
 
         unavailable = dossier_data.get("unavailable") or {}
+        errors = [str(err).strip() for err in (dossier_data.get("errors") or [])
+                  if str(err).strip()]
         if unavailable.get("message"):
             reason = f"{platform}/{profile_id} cannot be analysed: {unavailable['message']}"
+        elif errors:
+            reason = f"{platform}/{profile_id} collection failed: {errors[0]}"
         else:
             reason = f"{platform}/{profile_id} returned no profile data and no posts"
         raise CollectionEmptyError(

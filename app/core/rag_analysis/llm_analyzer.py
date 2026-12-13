@@ -174,7 +174,7 @@ Analyze the claim now:"""
             return json.dumps({
                 "verdict": "UNVERIFIABLE",
                 "confidence": 0.0,
-                "reasoning": "LLM call failed",
+                "reasoning": f"LLM call failed: {str(e)}",
                 "citations": [],
                 "evidence_grounded": False,
                 "grounding_score": 0.0

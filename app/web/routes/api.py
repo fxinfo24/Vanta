@@ -136,30 +136,6 @@ class _TaskCancelled(Exception):
     """Raised by the progress writer when the user cancelled this run."""
 
 
-def _safe_task_error(exc):
-    """User-facing run failure text. Known-safe messages pass; the rest stays generic.
-
-    Provider exceptions embed raw response bodies, so the client never sees
-    str(exc) verbatim. The full exception still lands in the server log.
-    """
-    from app.core.analyzer import CollectionEmptyError
-    from app.core.scrape_client import RateLimitError, ScrapeCreatorsError
-
-    if isinstance(exc, CollectionEmptyError):
-        return str(exc)[:300]
-    if isinstance(exc, RateLimitError):
-        return "Data provider rate limit. Try again shortly."
-    if isinstance(exc, ScrapeCreatorsError):
-        text = str(exc)
-        if text.startswith("CREDITS_EXHAUSTED"):
-            return "Data provider credits exhausted. Top up the provider and retry."
-        if "Profile not found" in text:
-            return "Profile not found on this platform."
-        if "Invalid API key" in text or "API key not configured" in text:
-            return "Data provider is not configured correctly. Check server logs."
-    return "Analysis failed. Check server logs for details."
-
-
 def _task_was_cancelled(task_id):
     """True when the row was cancelled (or interrupted) under a live worker."""
     row_status = Task.query.with_entities(Task.status, Task.error).filter_by(id=task_id).first()
@@ -680,9 +656,9 @@ def run_analysis(task_id: int, platform: str, profile_id: str, app=None, mode: s
                 logger.info(f"Task {task_id} failure not recorded; row already terminal")
                 return
             task = _row
-            logger.error(f"Analysis failed for task {task_id}: {e}", exc_info=True)
+            logger.error(f"Analysis failed: {str(e)}", exc_info=True)
             task.status = TaskStatus.FAILED
-            task.error = _safe_task_error(e)
+            task.error = str(e)
             task.completed_at = datetime.utcnow()
             if task.started_at:
                 task.duration = (task.completed_at - task.started_at).total_seconds()
@@ -866,10 +842,11 @@ def start_analysis():
             logger.error(f"Failed to start background thread for task {task.id}: {e}", exc_info=True)
             # Update task as failed
             task.status = TaskStatus.FAILED
-            task.error = "Failed to start analysis. Check server logs for details."
+            task.error = f"Failed to start analysis: {str(e)}"
             db.session.commit()
             return (jsonify({
                 "error": "Failed to start analysis task",
+                "details": str(e),
                 "task": task.to_dict()
             }), 500)
 
@@ -1071,9 +1048,9 @@ def retry_task(task_id):
     except Exception as e:
         logger.error(f"Failed to retry task {task.id}: {e}", exc_info=True)
         task.status = TaskStatus.FAILED
-        task.error = "Failed to retry. Check server logs for details."
+        task.error = f"Failed to retry: {str(e)}"
         db.session.commit()
-        return jsonify({"error": "Failed to retry task"}), 500
+        return jsonify({"error": "Failed to retry task", "details": str(e)}), 500
 
 
 def _subject_snapshots(task, limit=12):
@@ -1548,7 +1525,7 @@ def _run_claim_pipeline(claim):
         summary["layers"]["fact_check"] = bool(vr)
     except Exception as e:
         logger.error(f"Layer4 failed claim {claim.id}: {e}", exc_info=True)
-        summary["layers"]["fact_check_error"] = "Fact-check layer failed"
+        summary["layers"]["fact_check_error"] = str(e)
     # Layer 5: Temporal
     try:
         from app.core.temporal_verification.verifier import TemporalVerifier
@@ -1557,7 +1534,7 @@ def _run_claim_pipeline(claim):
         summary["layers"]["temporal"] = bool(res5)
     except Exception as e:
         logger.error(f"Layer5 failed claim {claim.id}: {e}", exc_info=True)
-        summary["layers"]["temporal_error"] = "Temporal layer failed"
+        summary["layers"]["temporal_error"] = str(e)
     # Layer 6: RAG (LLM) — best effort, skips cleanly without evidence/key
     try:
         from app.core.rag_analysis.rag_engine import RAGEngine
@@ -1566,7 +1543,7 @@ def _run_claim_pipeline(claim):
         summary["layers"]["rag"] = bool(res6)
     except Exception as e:
         logger.error(f"Layer6 failed claim {claim.id}: {e}", exc_info=True)
-        summary["layers"]["rag_error"] = "RAG layer failed"
+        summary["layers"]["rag_error"] = str(e)
     # Layer 7: Confidence scoring — writes composite + human-review flag into chain
     try:
         from app.web.models.verification import VerificationResult as VR
@@ -1597,7 +1574,7 @@ def _run_claim_pipeline(claim):
             summary["layers"]["confidence"] = scored["verdict"]
     except Exception as e:
         logger.error(f"Layer7 failed claim {claim.id}: {e}", exc_info=True)
-        summary["layers"]["confidence_error"] = "Confidence layer failed"
+        summary["layers"]["confidence_error"] = str(e)
     return summary
 
 
@@ -2048,8 +2025,7 @@ def _qstash_publish(token, destination, payloads):
                 resp.read()
             published += 1
         except (OSError, ValueError) as exc:
-            logger.error(f"QStash publish failed: {exc}", exc_info=True)
-            errors.append("publish failed")
+            errors.append(str(exc)[:200])
     return published, errors
 
 
@@ -2126,7 +2102,7 @@ def verification_job():
         # 500 is deliberate: QStash retries it, and the retry picks up where
         # this attempt stopped because completed claims are skipped.
         logger.error(f"QStash verification job failed for post {post_id}: {exc}", exc_info=True)
-        return jsonify({"error": "Verification job failed"}), 500
+        return jsonify({"error": str(exc)}), 500
     return jsonify({"post_id": post_id, "claims_processed": len(summaries)}), 200
 
 

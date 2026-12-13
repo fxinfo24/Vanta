@@ -179,8 +179,8 @@ class DataCollector:
             
         except Exception as e:
             self.logger.error(f"Failed to collect real data for {profile_id}: {e}")
-            self.error_messages.append("collection failed")
-            return self._collection_failed(profile_id, "collection failed")
+            self.error_messages.append(str(e))
+            return self._collection_failed(profile_id, str(e))
 
     def collect_posts(self, profile_id: str, count: int = 20) -> List[Dict[str, Any]]:
         """

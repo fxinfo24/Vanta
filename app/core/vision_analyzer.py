@@ -95,7 +95,7 @@ class VisionAnalyzer:
             
         except Exception as e:
             logger.error(f"Image analysis failed: {e}")
-            analysis["error"] = "Image analysis failed"
+            analysis["error"] = f"Analysis failed: {str(e)}"
         
         return analysis
     

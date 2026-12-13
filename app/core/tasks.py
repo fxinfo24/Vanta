@@ -143,7 +143,7 @@ def run_verification_for_posts(post_ids: List[str], max_claims: int = 20) -> Lis
             claims = extractor.extract_claims_from_post(post)
         except Exception as exc:
             logger.error(f"Claim extraction failed for post {post_id}: {exc}", exc_info=True)
-            summaries.append({"post_id": post_id, "error": "Claim extraction failed"})
+            summaries.append({"post_id": post_id, "error": str(exc)})
             continue
         for claim in claims:
             if remaining <= 0:
@@ -271,13 +271,13 @@ def run_task_analysis(self, task_id: int) -> Dict[str, Any]:
             if task is None or task.status != TaskStatus.PROCESSING:
                 # Cancelled or swept while this worker ran; do not overwrite.
                 return {"success": False, "error": "Task cancelled or interrupted", "task_id": task_id}
-            from app.web.routes.api import _safe_task_error
-            logger.error(f"Analysis failed for task {task_id}: {e}", exc_info=True)
             task.status = TaskStatus.FAILED
-            task.error = _safe_task_error(e)
-            task.message = task.error
+            task.error = str(e)
+            # The reason belongs where the user looks: "Failed" alone hid that a
+            # private profile was the cause and not a broken run.
+            task.message = (str(e)[:240] or "Failed")
             task.completed_at = datetime.utcnow()
-            task.duration = ((task.completed_at - task.started_at).total_seconds() if task.started_at else None)
+            task.duration = time.time() - start
             db.session.commit()
             raise
         finally:

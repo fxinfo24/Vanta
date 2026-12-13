@@ -387,10 +387,10 @@ class DeepDossierCollector:
                     result['collection_time_seconds'] = round(time.time() - self.collection_start_time, 2)
                     logger.info(f"Quick scan completed via Apify fallback with {len(result['content'])} items")
                     return result
-                result['errors'].append("Profile error (credits exhausted, Apify fallback failed)")
+                result['errors'].append(f"Profile error (credits exhausted, Apify fallback failed): {str(e)}")
                 result['collection_time_seconds'] = round(time.time() - self.collection_start_time, 2)
                 return result
-            result['errors'].append("Profile error")
+            result['errors'].append(f"Profile error: {str(e)}")
             logger.warning(f"Failed to get profile for {username}: {e}")
         
         # 2. Get recent content (10 items)
@@ -401,7 +401,7 @@ class DeepDossierCollector:
                     result['content'] = content_method(username, count=10)
                     logger.info(f"Collected {len(result['content'])} recent items")
         except Exception as e:
-            result['errors'].append("Content error")
+            result['errors'].append(f"Content error: {str(e)}")
             logger.warning(f"Failed to get content for {username}: {e}")
         
         result['collection_time_seconds'] = round(time.time() - self.collection_start_time, 2)
@@ -536,7 +536,7 @@ class DeepDossierCollector:
                     api_calls += 1
                     # Skip ScrapeCreators deep methods/comments/cross-platform (all would fail)
                     return self._finalize_dossier(result, api_calls)
-                result['errors'].append("Profile error (credits exhausted, Apify fallback failed)")
+                result['errors'].append(f"Profile error (credits exhausted, Apify fallback failed): {str(e)}")
                 return self._finalize_dossier(result, api_calls)
             # Smart Resolution for "Profile Not Found"
             logger.warning(f"Direct profile fetch failed for {username} on {platform}: {e}. Attempting Smart Resolution...")
@@ -562,7 +562,7 @@ class DeepDossierCollector:
                 api_calls += 1 # Count search as 1 call
                 logger.info(f"Profile constructed via Smart Resolution for {username}")
             else:
-                result['errors'].append("Profile error")
+                result['errors'].append(f"Profile error: {str(e)}")
         
         # 2. Execute all deep methods
         feeds = config.get('deep_methods', [])
@@ -605,7 +605,7 @@ class DeepDossierCollector:
                     api_calls += 1
                     logger.info(f"Collected {data_key} for {username}")
             except Exception as e:
-                result['errors'].append(f"{data_key} error")
+                result['errors'].append(f"{data_key} error: {str(e)}")
                 logger.warning(f"Failed to get {data_key} for {username}: {e}")
             self._stage(
                 on_stage, 'feeds',
@@ -895,7 +895,7 @@ class DeepDossierCollector:
             except Exception as e:
                 result['platforms_failed'].append({
                     'platform': platform,
-                    'error': "collection failed"
+                    'error': str(e)
                 })
                 logger.error(f"Failed to collect from {platform}: {e}")
         

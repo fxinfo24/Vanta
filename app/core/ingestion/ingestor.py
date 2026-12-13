@@ -142,7 +142,7 @@ class ApifyIngestor:
                 text_length=len(post_data.get("text", "")),
                 has_media=bool(post_data.get("media", [])),
                 timestamp=post_data.get("timestamp", None),
-                validation_errors=["validation failed"],
+                validation_errors=[str(e)],
                 is_valid=False
             )
             return None, summary

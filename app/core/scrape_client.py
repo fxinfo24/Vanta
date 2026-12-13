@@ -1761,7 +1761,7 @@ class ScrapeCreatorsClient:
         try:
             deep["profile"] = self.get_facebook_profile(username)
         except Exception as e:
-            deep["errors"].append("profile: collection failed")
+            deep["errors"].append(f"profile: {str(e)[:200]}")
         # Posts with cursor pagination (3/page per API)
         cursor = None
         for _ in range(max_post_pages):
@@ -1778,7 +1778,7 @@ class ScrapeCreatorsClient:
                 if not cursor:
                     break
             except Exception as e:
-                deep["errors"].append("posts: collection failed")
+                deep["errors"].append(f"posts: {str(e)[:200]}")
                 break
         # Reels / photos / events (1 page each)
         for key, endpoint in [("reels", "v1/facebook/profile/reels"), ("photos", "v1/facebook/profile/photos"), ("events", "v1/facebook/profile/events")]:
@@ -1786,7 +1786,7 @@ class ScrapeCreatorsClient:
                 resp = self._make_request("GET", endpoint, params={"url": fb_url})
                 deep[key] = resp.get(key, [])
             except Exception as e:
-                deep["errors"].append(f"{key}: collection failed")
+                deep["errors"].append(f"{key}: {str(e)[:200]}")
         # Comments on the most recent posts that have comments
         for post in deep["posts"][:max_comment_posts]:
             post_url = post.get("url") or post.get("permalink")
@@ -1796,7 +1796,7 @@ class ScrapeCreatorsClient:
                 resp = self._make_request("GET", "v1/facebook/post/comments", params={"url": post_url})
                 deep["comments"].extend(resp.get("comments", []))
             except Exception as e:
-                deep["errors"].append("comments: collection failed")
+                deep["errors"].append(f"comments: {str(e)[:200]}")
         return deep
 
 

@@ -620,7 +620,7 @@ class OpenRouterClient:
             return {"error": "JSON parse error"}
         except Exception as e:
             logger.error(f"Generic analysis failed: {e}")
-            return {"error": "analysis failed"}
+            return {"error": str(e)}
     
     def _make_request(self, messages: List[Dict[str, str]], model: str = None, 
                      temperature: float = 0.7, max_tokens: int = 2000) -> str:

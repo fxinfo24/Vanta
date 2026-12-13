@@ -211,7 +211,7 @@ Citations: [List of evidence sources cited]
         except Exception as e:
             logger.error(f"LangChain RAG analysis failed: {e}")
             return {
-                "error": "RAG analysis failed",
+                "error": str(e),
                 "verdict": "UNVERIFIABLE",
                 "confidence": 0.0
             }
