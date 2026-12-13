@@ -205,7 +205,7 @@ class TemporalVerifier:
                 results.append({
                     "url": url,
                     "verified": False,
-                    "error": str(e)
+                    "error": "verification failed"
                 })
                 all_verified = False
         
@@ -329,7 +329,7 @@ class TemporalVerifier:
                 results.append({
                     "topic": topic,
                     "verified": False,
-                    "error": str(e)
+                    "error": "verification failed"
                 })
         
         # Calculate confidence

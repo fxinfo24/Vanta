@@ -1567,3 +1567,25 @@ def test_tasks_module_has_logger():
     pytest.importorskip("celery")
     import app.core.tasks as tasks_mod
     assert hasattr(tasks_mod, "logger")
+
+
+def test_safe_task_error_hides_raw_provider_bodies():
+    """Client-facing run errors never carry upstream response text."""
+    from app.web.routes.api import _safe_task_error
+    from app.core.analyzer import CollectionEmptyError
+    from app.core.scrape_client import ScrapeCreatorsError
+
+    leaked = ScrapeCreatorsError("API error: 403 - {\"raw\": \"secret-body\"}")
+    shown = _safe_task_error(leaked)
+    assert "secret-body" not in shown
+
+    exhausted = ScrapeCreatorsError("CREDITS_EXHAUSTED: 402 - secret-body")
+    assert "credit" in _safe_task_error(exhausted).lower()
+
+    empty = CollectionEmptyError(
+        "twitter/x cannot be analysed: the provider reports this profile as "
+        "private. No report was generated and nothing was filled in to replace it."
+    )
+    shown_empty = _safe_task_error(empty)
+    assert "private" in shown_empty
+    assert "No report was generated" in shown_empty
