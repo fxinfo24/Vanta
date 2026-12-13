@@ -49,5 +49,8 @@ EXPOSE 5000
 HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
     CMD curl -f http://localhost:5000/api/health || exit 1
 
-# Run with gunicorn for production
-CMD ["gunicorn", "--bind", "0.0.0.0:5000", "--workers", "2", "--threads", "4", "app.web.app:create_app()"]
+# Run migrations, then gunicorn. A failed migration stops the container
+# instead of serving code against an old schema. DATABASE_URL_UNPOOLED,
+# when set, is used for the migration only (pooled endpoints cannot hold
+# the locks DDL needs); the app keeps the pooled DATABASE_URI.
+CMD ["sh", "-c", "if [ -n \"$DATABASE_URL_UNPOOLED\" ]; then DATABASE_URI=$DATABASE_URL_UNPOOLED flask db upgrade; else flask db upgrade; fi && gunicorn --bind 0.0.0.0:5000 --workers 2 --threads 4 \"app.web.app:create_app()\""]

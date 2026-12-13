@@ -11,7 +11,7 @@
 
 Vanta is an AI-powered social media intelligence platform: profile analysis across 21 platforms (Twitter/X, Instagram, LinkedIn, TikTok, Facebook, YouTube, Snapchat, Pinterest, Reddit, GitHub, commerce channels, …) plus a consolidated 7-layer claim-verification pipeline in the same Flask app.
 
-**Current verified state:** see `STATUS.md` (single source of truth). Data via ScrapeCreators (primary) with Apify fallback; LLM analysis via OpenRouter (Nemotron). No auth on the API, no enterprise/team endpoints wired — `app/enterprise/*` modules exist but are not exposed via routes.
+**Current verified state:** see `STATUS.md` (single source of truth). Data via ScrapeCreators (primary) with Apify fallback; LLM analysis via OpenRouter (Nemotron). No auth on the API, no enterprise/team endpoints wired — the old `app/enterprise/*` modules were never exposed via routes and now live in `archive/enterprise/` (see `archive/README.md`).
 
 ## Features
 
@@ -279,10 +279,10 @@ Access the web interface at `http://localhost:5000`
 - `app/core/`: Core analysis engine with universal API integration
 - `app/desktop/`: Desktop GUI application (PyQt5)
 - `app/web/`: Web application (Flask + React TypeScript frontend)
-- `app/enterprise/`: Team management and white-label features
+- `archive/`: Retired code kept for history (former enterprise modules, mobile skeleton). Not imported, not deployed.
 - `app/utils/`: Utility functions and helpers
 - `frontend/`: React + TypeScript web interface
-- `mobile/`: React Native + Expo mobile applications
+- `archive/mobile/`: Retired Expo skeleton (see `archive/`)
 - `tests/`: Comprehensive test suites
 - `data/`: Data storage and results
 - `docs/`: Complete documentation including transformational achievements

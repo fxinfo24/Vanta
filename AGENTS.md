@@ -186,7 +186,7 @@ Here’s how I want you to respond:
   - Desktop GUI: PyQt (`app/desktop/`)
 - **Frontend**:
   - React + TypeScript + Vite (`frontend/`)
-  - Mobile: React Native + Expo (`mobile/`)
+  - Mobile: archived skeleton only (`archive/mobile/`; not built or deployed)
 
 ## Quick start (backend)
 
@@ -245,11 +245,11 @@ Here’s how I want you to respond:
 - Build output:
   - Vite builds into `app/web/static/dist` (see `frontend/vite.config.ts`).
 
-## Mobile (Expo)
+## Mobile (Expo) — archived
 
-- Location: `mobile/`
-- Run:
-  - `cd mobile && npm install && npx expo start`
+- Location: `archive/mobile/` (former `mobile/`)
+- It was a four-file skeleton with empty component/service folders. Nothing built or deployed it, so it was moved to `archive/` on 2026-12-14 (see `archive/README.md`).
+- `cd archive/mobile && npm install && npx expo start` still runs it if ever needed.
 
 ## Tests
 

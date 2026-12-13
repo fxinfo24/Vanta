@@ -28,8 +28,8 @@
 - **Charts**: Recharts for data visualization
 - **State Management**: React hooks with context API
 
-### Enterprise modules (not wired)
-`app/enterprise/` contains `team_management.py`, `monetization.py`, `whitelabel.py` module code, but **no Flask route references them** — they are not exposed via the API. Treat as unintegrated.
+### Enterprise modules (archived)
+`archive/enterprise/` contains `team_management.py`, `monetization.py`, `whitelabel.py` module code, but **no Flask route references them** — they are not exposed via the API. Treat as unintegrated, kept only for history (see `archive/README.md`).
 
 ## Project Structure
 
@@ -41,10 +41,10 @@ Vanta/
 │   ├── core/           # Universal API integration & analysis engine
 │   ├── web/            # Flask API & database models
 │   ├── desktop/        # PyQt5 GUI application
-│   ├── enterprise/     # Unintegrated module code (no routes)
+│   ├── enterprise/     # Archived to archive/enterprise (no routes)
 │   └── utils/          # Shared utilities and helpers
 ├── frontend/           # React + TypeScript web interface
-├── mobile/             # React Native + Expo mobile apps
+├── archive/            # Retired code (former enterprise modules, mobile skeleton)
 ├── tests/              # Comprehensive test suites
 ├── docs/               # Complete documentation
 ├── scripts/            # Deployment and management scripts

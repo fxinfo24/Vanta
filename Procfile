@@ -13,5 +13,7 @@
 
 # The app-factory target must be quoted: the shell running this line treats the
 # parentheses in create_app() as a syntax error, so the process exits immediately.
-web: gunicorn -b 0.0.0.0:$PORT --workers=1 --threads=4 --timeout=120 "app.web.app:create_app()"
+# Migrations run before the web process starts (see render.yaml for why).
+# If DATABASE_URL_UNPOOLED is set it serves the migration only.
+web: sh -c 'if [ -n "$DATABASE_URL_UNPOOLED" ]; then DATABASE_URI=$DATABASE_URL_UNPOOLED flask db upgrade; else flask db upgrade; fi && gunicorn -b 0.0.0.0:$PORT --workers=1 --threads=4 --timeout=120 "app.web.app:create_app()"'
 worker: celery -A app.core.tasks worker --pool=solo --loglevel=info --queues=analysis

@@ -21,6 +21,10 @@ envVarGroups:
     envVars:
       - key: DATABASE_URI
         sync: false
+      # Direct (non-pooled) Postgres URI used only by `flask db upgrade` at
+      # startup. Optional: leave unset and the migration uses DATABASE_URI.
+      - key: DATABASE_URL_UNPOOLED
+        sync: false
       - key: SECRET_KEY
         sync: false
       - key: JWT_SECRET_KEY
@@ -77,8 +81,13 @@ services:
     healthCheckPath: /api/health
     # Quote the factory target: unquoted parentheses are a shell syntax error.
     # 1 worker + threads keeps the process inside the free instance's 512 MB.
+    # Migrations run before the server starts, so the schema always matches
+    # the code. If DATABASE_URL_UNPOOLED is set it is used for the migration
+    # only (a pooled endpoint cannot hold the locks DDL needs); the app keeps
+    # the pooled DATABASE_URI. A failed migration stops the deploy instead
+    # of serving code against an old schema.
     buildCommand: pip install -r requirements.txt
-    startCommand: gunicorn -b 0.0.0.0:$PORT --timeout 300 --workers 1 --threads 4 "app.web.app:create_app()"
+    startCommand: "if [ -n \"$DATABASE_URL_UNPOOLED\" ]; then DATABASE_URI=$DATABASE_URL_UNPOOLED flask db upgrade; else flask db upgrade; fi && gunicorn -b 0.0.0.0:$PORT --timeout 300 --workers 1 --threads 4 \"app.web.app:create_app()\""
     envVars:
       - fromGroup: vanta-secrets
       - key: FLASK_ENV

@@ -6,7 +6,9 @@
 import { useCallback, useEffect, useState } from 'react';
 import { apiService } from '@/services/api';
 
-const TOKEN_KEY = 'vanta_token';
+/** Local-storage key for the JWT. One definition for the whole frontend:
+ * App.tsx and the api service read the same key through this export. */
+export const TOKEN_KEY = 'vanta_token';
 
 export interface AuthUser {
   id: number;

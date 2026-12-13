@@ -156,8 +156,10 @@ class SocialMediaPost(db.Model):
     # directives/api.md + migration note). New DBs are created as String.
     id = db.Column(db.String(255), primary_key=True)
     # Owner of this post (authenticated user). Nullable for legacy/CLI rows;
-    # API-created posts are always stamped and queries scoped to it.
-    user_id = db.Column(db.Integer, nullable=True, index=True)
+    # API-created posts are always stamped and queries scoped to it. The
+    # foreign key stops an orphan owner id ever being stored (migration
+    # c9d8e7f6a5b4).
+    user_id = db.Column(db.Integer, db.ForeignKey('users.id', name='fk_posts_user_id'), nullable=True, index=True)
     # Kept as String for Product A compatibility; Product B passes
     # Platform enum values, which Flask-SQLAlchemy/String columns accept
     # via str conversion; we normalize in constructors via coerce helper.

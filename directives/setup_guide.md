@@ -107,7 +107,7 @@ Vanta/
 │   ├── enterprise/     # Team management & white-label features
 │   └── utils/          # Shared utilities and helpers
 ├── frontend/           # React + TypeScript web interface
-├── mobile/             # React Native + Expo mobile apps
+├── archive/            # Retired code (mobile skeleton archived here)
 ├── data/               # Data storage and results
 ├── tests/              # Comprehensive test suites
 ├── docs/               # Complete documentation

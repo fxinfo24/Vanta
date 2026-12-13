@@ -26,8 +26,9 @@ class Task(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     # Owner of this analysis. Nullable so pre-auth rows remain readable;
     # all new tasks are stamped with the authenticated user's id and every
-    # query is scoped to it (see routes/api.py).
-    user_id = db.Column(db.Integer, nullable=True, index=True)
+    # query is scoped to it (see routes/api.py). The foreign key stops an
+    # orphan owner id ever being stored (migration c9d8e7f6a5b4).
+    user_id = db.Column(db.Integer, db.ForeignKey('users.id', name='fk_task_user_id'), nullable=True, index=True)
     platform = db.Column(db.String(50), nullable=False)
     profile_id = db.Column(db.String(255), nullable=False)
     status = db.Column(db.Enum(TaskStatus), default=TaskStatus.PENDING)
