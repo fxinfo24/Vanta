@@ -82,7 +82,7 @@ class IntelligenceAnalyzer:
             
         except Exception as e:
             logger.error(f"Core intelligence failure: {e}")
-            report["core_intelligence"]["error"] = str(e)
+            report["core_intelligence"]["error"] = "Core intelligence section failed"
 
         # 2. BELIEF SYSTEM ANALYSIS (New Module)
         # Political and religious opinions are Art. 9 data inferred about someone
@@ -94,7 +94,7 @@ class IntelligenceAnalyzer:
                 report["belief_system"] = self.belief_engine.analyze_belief_system(dossier_data)
             except Exception as e:
                 logger.error(f"Belief system failure: {e}")
-                report["belief_system"]["error"] = str(e)
+                report["belief_system"]["error"] = "Belief section failed"
         else:
             report["belief_system"] = gated_notice()
             
@@ -106,7 +106,7 @@ class IntelligenceAnalyzer:
             )
         except Exception as e:
             logger.error(f"Consumer intelligence failure: {e}")
-            report["consumer_profile"]["error"] = str(e)
+            report["consumer_profile"]["error"] = "Consumer section failed"
         # 4. BEHAVIORAL ANALYSIS (New Module)
         try:
             behavioral = self.behavior_engine.analyze_behavior(dossier_data)
@@ -115,7 +115,7 @@ class IntelligenceAnalyzer:
             )
         except Exception as e:
             logger.error(f"Behavioral analysis failure: {e}")
-            report["behavioral_profile"]["error"] = str(e)
+            report["behavioral_profile"]["error"] = "Behavioral section failed"
 
         # 5. EXECUTIVE SUMMARY
         report["executive_summary"] = self._generate_executive_summary(report)
