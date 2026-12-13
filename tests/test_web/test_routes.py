@@ -227,13 +227,17 @@ def test_ajax_start_analysis(client, monkeypatch):
 @patch.dict(os.environ, {"REDIS_URL": ""})  # Force threading fallback
 @patch("app.web.routes.api.analyzer")
 def test_api_create_analysis(mock_analyzer, client, app):
-    """Test POST /api/analyze endpoint"""
-    response = client.post(
-        "/api/analyze",
-        json={"platform": "twitter", "profile_id": "elonmusk"},
-        content_type="application/json"
-    )
-    
+    """POST /api/analyze creates a pending task. The thread is replaced
+    with a synchronous no-op here: a real thread would run after the mock
+    is gone, call the real analyzer, and touch the test database during
+    fixture teardown."""
+    with patch("app.web.routes.api.threading.Thread") as thread_cls:
+        thread_cls.return_value.start = lambda: None
+        response = client.post(
+            "/api/analyze",
+            json={"platform": "twitter", "profile_id": "elonmusk"},
+            content_type="application/json"
+        )
     assert response.status_code == 202
     data = json.loads(response.data)
     assert "message" in data
