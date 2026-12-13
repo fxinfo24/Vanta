@@ -6,9 +6,29 @@
     "orientation": "portrait",
     "userInterfaceStyle": "automatic",
     "scheme": "vanta",
-    "ios": { "supportsTablet": true, "bundleIdentifier": "com.vanta.app" },
-    "android": { "package": "com.vanta.app", "adaptiveIcon": { "backgroundColor": "#020617" } },
-    "plugins": ["expo-router"],
-    "extra": { "apiUrl": "https://vanta-api-tqy9.onrender.com/api", "environment": "production" }
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.vanta.app"
+    },
+    "android": {
+      "package": "com.vanta.app",
+      "adaptiveIcon": {
+        "backgroundColor": "#020617"
+      }
+    },
+    "plugins": [
+      "expo-router"
+    ],
+    "extra": {
+      "apiUrl": "https://vanta-api-tqy9.onrender.com/api",
+      "environment": "production",
+      "router": {
+        "origin": false
+      },
+      "eas": {
+        "projectId": "d8da27f1-fda0-46be-9da5-56023c96fb2b"
+      }
+    },
+    "owner": "ofbeat"
   }
 }
