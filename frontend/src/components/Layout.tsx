@@ -34,7 +34,10 @@ const Layout: React.FC = () => {
       }
     };
     load();
-    const timer = setInterval(load, 60000);
+    const guardedLoad = () => {
+      if (document.visibilityState !== 'hidden') load();
+    };
+    const timer = setInterval(guardedLoad, 60000);
     return () => { cancelled = true; clearInterval(timer); };
   }, [user, location.pathname]);
 

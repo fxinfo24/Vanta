@@ -46,7 +46,7 @@ def app():
         )
         _auth_session.close()
         app.config["TEST_USER_ID"] = test_user.id
-        app.config["TEST_TOKEN"] = create_access_token({"sub": test_user.id})
+        app.config["TEST_TOKEN"] = create_access_token({"sub": test_user.id}, user=test_user)
 
         # Add some sample tasks (owned by the test user so scoped API
         # queries can see them)
@@ -102,16 +102,22 @@ def client(app):
     return AuthClient(raw_client, token)
 
 
-def test_home_page(client):
+def test_home_page(client, monkeypatch):
     """Test the home page loads correctly"""
+    monkeypatch.setenv("LEGACY_UI_ENABLED", "true")
+    monkeypatch.delenv("FRONTEND_URL", raising=False)
+
     response = client.get("/")
     assert response.status_code == 200
     assert b"Vanta" in response.data
     assert b"Start New Analysis" in response.data
 
 
-def test_start_analysis(client):
+def test_start_analysis(client, monkeypatch):
     """Test starting a new analysis"""
+    monkeypatch.setenv("LEGACY_UI_ENABLED", "true")
+    monkeypatch.delenv("FRONTEND_URL", raising=False)
+
     response = client.post(
         "/start-analysis",
         data={"platform": "twitter", "profile_id": "test_user"},
@@ -122,8 +128,11 @@ def test_start_analysis(client):
     assert b"task" in response.data
 
 
-def test_task_status_page(client, app):
+def test_task_status_page(client, app, monkeypatch):
     """Test the task status page loads correctly"""
+    monkeypatch.setenv("LEGACY_UI_ENABLED", "true")
+    monkeypatch.delenv("FRONTEND_URL", raising=False)
+
     # Ensure we have a task ID to query
     with app.app_context():
         task = Task.query.first()
@@ -139,7 +148,7 @@ def test_task_status_page(client, app):
         with app.app_context():
             from app.web.models import db
 
-            new_task = Task(platform="twitter", profile_id="new_test_user")
+            new_task = Task(platform="twitter", profile_id="new_test_user", user_id=app.config["TEST_USER_ID"])
             db.session.add(new_task)
             db.session.commit()
             task_id = new_task.id
@@ -151,8 +160,11 @@ def test_task_status_page(client, app):
 
 
 @patch("app.web.routes.views.render_template")
-def test_completed_task_redirect_to_results(mock_render_template, client, app):
+def test_completed_task_redirect_to_results(mock_render_template, client, app, monkeypatch):
     """Test completed tasks show results page"""
+    monkeypatch.setenv("LEGACY_UI_ENABLED", "true")
+    monkeypatch.delenv("FRONTEND_URL", raising=False)
+
     # Set up the mock to return a value
     mock_render_template.return_value = "Mocked Results Page"
 
@@ -160,7 +172,7 @@ def test_completed_task_redirect_to_results(mock_render_template, client, app):
     with app.app_context():
         from app.web.models import db
 
-        task = Task(platform="twitter", profile_id="completed_test_user")
+        task = Task(platform="twitter", profile_id="completed_test_user", user_id=app.config["TEST_USER_ID"])
         task.status = TaskStatus.COMPLETED
 
         # Create a temporary file for testing
@@ -190,8 +202,11 @@ def test_completed_task_redirect_to_results(mock_render_template, client, app):
         os.unlink(task.result_path)
 
 
-def test_ajax_start_analysis(client):
+def test_ajax_start_analysis(client, monkeypatch):
     """Test starting analysis with AJAX"""
+    monkeypatch.setenv("LEGACY_UI_ENABLED", "true")
+    monkeypatch.delenv("FRONTEND_URL", raising=False)
+
     headers = {"X-Requested-With": "XMLHttpRequest"}
     response = client.post(
         "/start-analysis",
@@ -1436,3 +1451,119 @@ def test_balance_without_fingerprint_cannot_apply_to_current_key(app, monkeypatc
     with app.app_context():
         assert record_provider_credits("scrapecreators", 0)
         assert read_credits()["stale_key"] is True
+
+
+# ============================================================================
+# HARDENING TESTS (legacy UI gate, stale runs, retry guard, Apify allow-list,
+# safe filenames, honest missing-result answers, token revocation)
+# ============================================================================
+
+def test_legacy_ui_disabled_by_default(client, monkeypatch):
+    """Old pages stay closed unless explicitly enabled."""
+    monkeypatch.delenv("LEGACY_UI_ENABLED", raising=False)
+    monkeypatch.delenv("FRONTEND_URL", raising=False)
+    assert client.get("/").status_code == 404
+
+
+def test_legacy_ui_requires_bearer_when_enabled(client, app, monkeypatch):
+    """Enabled legacy pages still demand the same Bearer JWT as the API."""
+    monkeypatch.setenv("LEGACY_UI_ENABLED", "true")
+    monkeypatch.delenv("FRONTEND_URL", raising=False)
+    assert app.test_client().get("/").status_code == 401
+    assert client.get("/").status_code == 200
+
+
+def test_retry_refuses_a_fresh_processing_run(client, app):
+    """A live run is not retried: that would spend credits twice."""
+    with app.app_context():
+        from app.web.models import db
+        task = Task(platform="twitter", profile_id="retry_guard",
+                    status=TaskStatus.PROCESSING, user_id=app.config["TEST_USER_ID"])
+        db.session.add(task)
+        db.session.commit()
+        task_id = task.id
+    assert client.post(f"/api/tasks/{task_id}/retry", json={}).status_code == 409
+
+
+def test_stale_processing_run_is_marked_failed_on_read(client, app):
+    """A run whose heartbeat stopped is reported interrupted, not stuck."""
+    with app.app_context():
+        from app.web.models import db
+        old = datetime.utcnow() - timedelta(hours=2)
+        task = Task(platform="twitter", profile_id="stale_run",
+                    status=TaskStatus.PROCESSING, user_id=app.config["TEST_USER_ID"])
+        task.created_at = old
+        task.started_at = old
+        task.updated_at = old
+        db.session.add(task)
+        db.session.commit()
+        task_id = task.id
+    resp = client.get(f"/api/tasks/{task_id}/status")
+    assert resp.status_code == 200
+    data = json.loads(resp.data)
+    assert data["status"] == "failed"
+    assert "interrupted" in (data.get("error") or "").lower()
+
+
+def test_apify_run_refuses_arbitrary_actor(client):
+    """Only actors this app itself uses may run through the proxy."""
+    resp = client.post("/api/apify/run", json={"actor": "evil/actor", "input": {}})
+    assert resp.status_code == 403
+
+
+def test_download_filename_is_sanitized(client, app):
+    """A crafted profile id cannot break the Content-Disposition header."""
+    with app.app_context():
+        from app.web.models import db
+        task = Task(platform="twitter", profile_id='bad"quote;evil',
+                    status=TaskStatus.COMPLETED, user_id=app.config["TEST_USER_ID"])
+        task.result_data = {"profile": "x"}
+        task.has_result = True
+        db.session.add(task)
+        db.session.commit()
+        task_id = task.id
+    resp = client.get(f"/api/tasks/{task_id}/download")
+    assert resp.status_code == 200
+    header = resp.headers.get("Content-Disposition", "")
+    assert '"' not in header
+    assert "bad_quote_evil" in header
+
+
+def test_get_results_missing_data_is_honest_404(client, app):
+    """No stored data means 404, never invented neutral numbers."""
+    with app.app_context():
+        from app.web.models import db
+        task = Task(platform="twitter", profile_id="no_result_data",
+                    status=TaskStatus.COMPLETED, user_id=app.config["TEST_USER_ID"])
+        task.result_data = None
+        task.result_path = "/nonexistent/result.json"
+        db.session.add(task)
+        db.session.commit()
+        task_id = task.id
+    resp = client.get(f"/api/tasks/{task_id}/results")
+    assert resp.status_code == 404
+    assert "neutral" not in resp.data.decode().lower()
+
+
+def test_password_change_invalidates_old_token(app):
+    """Tokens issued before a password change stop working."""
+    raw = app.test_client()
+    headers = {"Authorization": f"Bearer {app.config['TEST_TOKEN']}"}
+    resp = raw.post("/api/auth/change-password", headers=headers,
+                    json={"current_password": "testpassword123",
+                          "new_password": "newpassword123"})
+    assert resp.status_code == 200
+    assert raw.get("/api/auth/me", headers=headers).status_code == 401
+    login = raw.post("/api/auth/login",
+                     json={"email": "test@example.com", "password": "newpassword123"})
+    assert login.status_code == 200
+    new_token = json.loads(login.data)["token"]
+    assert raw.get("/api/auth/me",
+                   headers={"Authorization": f"Bearer {new_token}"}).status_code == 200
+
+
+def test_tasks_module_has_logger():
+    """The Celery module must define the logger its handlers use."""
+    pytest.importorskip("celery")
+    import app.core.tasks as tasks_mod
+    assert hasattr(tasks_mod, "logger")

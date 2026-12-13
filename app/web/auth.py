@@ -24,11 +24,23 @@ logger = logging.getLogger("auth")
 load_dotenv()
 
 # JWT Configuration: prefer a dedicated secret, fall back to the Flask
-# SECRET_KEY (present in .env). Never ship a hardcoded production secret.
-SECRET_KEY = os.getenv("JWT_SECRET_KEY") or os.getenv("SECRET_KEY")
-if not SECRET_KEY:
-    SECRET_KEY = "dev-jwt-key-change-in-production"
+# SECRET_KEY (present in .env). Production fails closed without one (see
+# _require_jwt_secret): a known fallback key would let anyone forge tokens.
+def _is_production() -> bool:
+    return (os.getenv("FLASK_ENV") or "").strip().lower() == "production"
+
+
+def _require_jwt_secret() -> str:
+    secret = os.getenv("JWT_SECRET_KEY") or os.getenv("SECRET_KEY")
+    if secret:
+        return secret
+    if _is_production():
+        raise RuntimeError("JWT_SECRET_KEY or SECRET_KEY must be set in production")
     logger.warning("JWT_SECRET_KEY/SECRET_KEY not set; using insecure dev key")
+    return "dev-jwt-key-change-in-production"
+
+
+SECRET_KEY = _require_jwt_secret()
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = 1440  # 24 hours
 
@@ -50,9 +62,26 @@ def verify_password(password: str, hashed: str) -> bool:
     """Verify a password against its hash"""
     return bcrypt.checkpw(password.encode('utf-8'), hashed.encode('utf-8'))
 
-def create_access_token(data: Dict[str, Any], expires_delta: Optional[timedelta] = None) -> str:
-    """Create a JWT access token"""
+def token_version(user) -> str:
+    """Fingerprint of the current password hash, stamped into every token.
+
+    Changing or resetting the password changes the hash, so every token
+    issued before that change stops matching (see get_current_user) without
+    needing a new column or migration. The token must carry this value.
+    """
+    import hashlib as _hashlib
+    return _hashlib.sha256((getattr(user, "hashed_password", "") or "").encode("utf-8")).hexdigest()[:16]
+
+
+def create_access_token(data: Dict[str, Any], expires_delta: Optional[timedelta] = None, user=None) -> str:
+    """Create a JWT access token.
+
+    Pass ``user`` so the token carries that user's current password
+    fingerprint; tokens without it are rejected by get_current_user.
+    """
     to_encode = data.copy()
+    if user is not None:
+        to_encode["tv"] = token_version(user)
     
     if expires_delta:
         expire = datetime.utcnow() + expires_delta
@@ -192,7 +221,14 @@ def get_current_user(token: str, db: Session) -> User:
     user = db.query(User).filter(User.id == user_id).first()
     if user is None:
         raise AuthenticationError("User not found")
-        
+
+    # Token-version check: a password change or reset invalidates every
+    # earlier token, because its fingerprint no longer matches. Tokens
+    # issued before this check existed carry no fingerprint and are
+    # rejected, which forces one fresh sign-in after deploy.
+    if payload.get("tv") != token_version(user):
+        raise AuthenticationError("Invalid token")
+
     return user
 
 def require_role(required_role: UserRole):

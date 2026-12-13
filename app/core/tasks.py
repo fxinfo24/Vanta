@@ -27,11 +27,14 @@ Environment requirements:
 from __future__ import annotations
 
 import json
+import logging
 import os
 import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List
+
+logger = logging.getLogger(__name__)
 
 from celery import Celery
 
@@ -83,12 +86,17 @@ def purge_expired_data() -> Dict[str, int]:
 
     flask_app = create_app()
     with flask_app.app_context():
+        # A worker that died mid-run leaves PROCESSING rows behind; the daily
+        # sweep is the other place that can mark them interrupted.
+        from app.web.models.dossier import recover_stale_tasks
+        recovered = recover_stale_tasks(db.session)
         windows = retention_days()
         result = purge_expired_results(
             db.session,
             raw_days=windows["raw_content_days"],
             quote_days=windows["quote_receipt_days"],
         )
+        result["stale_recovered"] = recovered
         # Cached dossiers hold raw post text too, so they expire with the
         # retention sweep rather than lingering past their own TTL.
         result["cache_purged"] = purge_expired_cache(db.session)
@@ -173,7 +181,10 @@ def run_task_analysis(self, task_id: int) -> Dict[str, Any]:
         from app.web.auth import load_user_context
         from app.utils.config import set_user_context, reset_user_context
         _ctx_token = set_user_context(load_user_context(task.user_id))
-        start = time.time()
+        # Same stage-progress writer as the threaded path. It also raises
+        # when the user cancelled, so a cancelled row is never overwritten
+        # with a completed one by a late worker.
+        from app.web.routes.api import _task_progress, _TaskCancelled
         try:
             task.status = TaskStatus.PROCESSING
             task.started_at = datetime.utcnow()
@@ -183,11 +194,9 @@ def run_task_analysis(self, task_id: int) -> Dict[str, Any]:
 
             analyzer = SocialMediaAnalyzer()
 
-            task.progress = 20
-            task.message = "Running analyzer..."
-            db.session.commit()
-
-            result = analyzer.analyze_profile(task.platform, task.profile_id)
+            result = analyzer.analyze_profile(
+                task.platform, task.profile_id, progress=_task_progress(task_id)
+            )
 
             task.progress = 90
             task.message = "Saving results..."
@@ -211,16 +220,57 @@ def run_task_analysis(self, task_id: int) -> Dict[str, Any]:
                 print(f"Failed to save result file: {e}")
                 task.result_path = None
 
-            task.status = TaskStatus.COMPLETED
-            task.progress = 100
-            task.message = "Completed"
-            task.completed_at = datetime.utcnow()
-            task.duration = time.time() - start
+            # History snapshot, best-effort like the threaded path: a failed
+            # snapshot must not fail a completed analysis, and a cancelled row
+            # must not gain one.
+            db.session.refresh(task)
+            if task.status != TaskStatus.PROCESSING:
+                logger.info(f"Task {task_id} was cancelled during analysis; result discarded")
+                return {"success": False, "error": "Task cancelled", "task_id": task_id}
+            try:
+                from app.web.models.dossier import DossierSnapshot
+                if not DossierSnapshot.query.filter_by(task_id=task.id).first():
+                    snapshot = DossierSnapshot.build(
+                        task_id=task.id,
+                        platform=task.platform,
+                        username=result.get("profile_info", {}).get("username") or task.profile_id,
+                        result=result,
+                    )
+                    if snapshot is not None:
+                        db.session.add(snapshot)
+                        db.session.commit()
+            except Exception as snap_err:
+                db.session.rollback()
+                logger.error(f"Snapshot capture failed for task {task_id}: {snap_err}", exc_info=True)
+
+            # Conditional completion: only a row still PROCESSING may complete.
+            # rowcount 0 means cancel or the stale sweep won the race; leave
+            # that terminal state untouched instead of overwriting it.
+            completed_at = datetime.utcnow()
+            updated = Task.query.filter_by(id=task_id, status=TaskStatus.PROCESSING).update({
+                "status": TaskStatus.COMPLETED,
+                "progress": 100,
+                "message": "Completed",
+                "completed_at": completed_at,
+                "duration": (completed_at - task.started_at).total_seconds() if task.started_at else None,
+            }, synchronize_session=False)
             db.session.commit()
+            if not updated:
+                logger.info(f"Task {task_id} completion skipped; row was no longer processing")
+                return {"success": False, "error": "Task cancelled or interrupted", "task_id": task_id}
 
             return {"success": True, "task_id": task_id, "result_path": task.result_path}
 
+        except _TaskCancelled:
+            db.session.rollback()
+            logger.info(f"Task {task_id} stopped after user cancel")
+            return {"success": False, "error": "Task cancelled", "task_id": task_id}
         except Exception as e:
+            db.session.rollback()
+            task = Task.query.get(task_id)
+            if task is None or task.status != TaskStatus.PROCESSING:
+                # Cancelled or swept while this worker ran; do not overwrite.
+                return {"success": False, "error": "Task cancelled or interrupted", "task_id": task_id}
             task.status = TaskStatus.FAILED
             task.error = str(e)
             # The reason belongs where the user looks: "Failed" alone hid that a

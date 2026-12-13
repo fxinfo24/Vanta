@@ -95,6 +95,56 @@ def _own_task(task_id):
     return task
 
 
+_RETENTION_LAST_RUN = [0.0]
+
+
+def _recover_and_retain():
+    """Mark interrupted runs failed, then purge retention once a day.
+
+    Runs on task reads and at analysis start. The purge is throttled in
+    process to one run per 24 hours, so the free deployment (which has no
+    Celery beat) still enforces its retention windows when traffic flows.
+    Celery's daily purge remains the path when a worker is deployed.
+    """
+    try:
+        from app.web.models.dossier import recover_stale_tasks
+        recover_stale_tasks(db.session)
+    except Exception:
+        db.session.rollback()
+        logger.warning("Stale-task recovery failed", exc_info=True)
+    now = time.time()
+    if now - _RETENTION_LAST_RUN[0] < 24 * 3600:
+        return
+    _RETENTION_LAST_RUN[0] = now
+    try:
+        from app.utils.config import retention_days
+        from app.web.models.dossier import purge_expired_results, purge_expired_cache
+        windows = retention_days()
+        purge_expired_results(
+            db.session,
+            raw_days=windows["raw_content_days"],
+            quote_days=windows["quote_receipt_days"],
+        )
+        purge_expired_cache(db.session)
+        logger.info(f"Retention purge done: {windows}")
+    except Exception:
+        db.session.rollback()
+        logger.warning("Retention purge failed", exc_info=True)
+
+
+class _TaskCancelled(Exception):
+    """Raised by the progress writer when the user cancelled this run."""
+
+
+def _task_was_cancelled(task_id):
+    """True when the row was cancelled (or interrupted) under a live worker."""
+    row_status = Task.query.with_entities(Task.status, Task.error).filter_by(id=task_id).first()
+    if row_status is None:
+        return True
+    status, error = row_status
+    return status != TaskStatus.PROCESSING
+
+
 def _own_post(post_id):
     """Fetch a verification post only if it belongs to the current user."""
     from app.web.models.verification import SocialMediaPost
@@ -126,7 +176,7 @@ def auth_register():
             last_name=str(data.get("last_name") or "").strip() or None,
             db=session,
         )
-        token = create_access_token({"sub": user.id})
+        token = create_access_token({"sub": user.id}, user=user)
         return jsonify({"user": user_to_dict(user), "token": token}), 201
     except AuthenticationError as e:
         return jsonify({"error": str(e)}), 409
@@ -151,7 +201,7 @@ def auth_login():
         if user is None:
             # Generic message: don't reveal whether email or password was wrong
             return jsonify({"error": "Invalid email or password"}), 401
-        token = create_access_token({"sub": user.id})
+        token = create_access_token({"sub": user.id}, user=user)
         return jsonify({"user": user_to_dict(user), "token": token}), 200
     finally:
         session.close()
@@ -428,9 +478,13 @@ def _task_progress(task_id: int):
     stalled run holds its number instead of creeping forward. A failed write is
     logging noise, never a reason to abandon an analysis already paid for.
     """
-    state = {"percent": 10, "message": "", "last": 0.0}
+    state = {"percent": 10, "message": "", "last": 0.0, "beat": 0.0}
 
     def report(message, percent=None):
+        # A cancel lands in the row while this worker runs. Stop at the next
+        # stage instead of spending more credits, and say so by raising.
+        if _task_was_cancelled(task_id):
+            raise _TaskCancelled()
         text = str(message)[:250]
         target = state["percent"]
         if percent is not None:
@@ -440,11 +494,24 @@ def _task_progress(task_id: int):
         now = time.time()
         # A new step is worth a write; a reworded message alone is throttled.
         if target == state["percent"] and now - state["last"] < 3.0:
+            # Same stage can run long and silent. Refresh the heartbeat at
+            # most once a minute so the stale sweep can tell a slow run from
+            # a dead one.
+            if now - state["beat"] >= 60:
+                state["beat"] = now
+                try:
+                    Task.query.filter_by(id=task_id).update(
+                        {"updated_at": datetime.utcnow()}, synchronize_session=False
+                    )
+                    db.session.commit()
+                except Exception:
+                    db.session.rollback()
             return
         state.update(percent=target, message=text, last=now)
         try:
             Task.query.filter_by(id=task_id).update(
-                {"progress": target, "message": text}, synchronize_session=False
+                {"progress": target, "message": text,
+                 "updated_at": datetime.utcnow()}, synchronize_session=False
             )
             db.session.commit()
         except Exception as exc:
@@ -490,10 +557,14 @@ def run_analysis(task_id: int, platform: str, profile_id: str, app=None, mode: s
             task.message = "Processing"
             db.session.commit()
 
+            if _task_was_cancelled(task_id):
+                raise _TaskCancelled()
             # Run the actual analysis, publishing each completed stage
             result = analyzer.analyze_profile(
                 platform, profile_id, mode=mode, progress=_task_progress(task_id)
             )
+            if _task_was_cancelled(task_id):
+                raise _TaskCancelled()
 
             # Canonical: persist in DB; file is best-effort fallback for debugging.
             # Committed immediately: the snapshot step below rolls back on
@@ -547,16 +618,44 @@ def run_analysis(task_id: int, platform: str, profile_id: str, app=None, mode: s
                 db.session.rollback()
                 logger.error(f"Snapshot capture failed for task {task.id}: {snap_err}", exc_info=True)
 
-            # Update task as complete
-            task.status = TaskStatus.COMPLETED
-            task.completed_at = datetime.utcnow()
-            task.progress = 100
-            task.message = "Completed"
-            if task.started_at:
-                task.duration = (task.completed_at - task.started_at).total_seconds()
+            if _task_was_cancelled(task_id):
+                raise _TaskCancelled()
+            # Conditional completion: a cancel or sweep that landed while this
+            # worker ran must not be overwritten with COMPLETED. The snapshot
+            # row added above is dropped in that case by the except path.
+            db.session.refresh(task)
+            if task.status != TaskStatus.PROCESSING:
+                raise _TaskCancelled()
+            _completed_at = datetime.utcnow()
+            _updated = Task.query.filter_by(id=task.id, status=TaskStatus.PROCESSING).update({
+                "status": TaskStatus.COMPLETED,
+                "completed_at": _completed_at,
+                "progress": 100,
+                "message": "Completed",
+                "duration": (_completed_at - task.started_at).total_seconds() if task.started_at else None,
+            }, synchronize_session=False)
             db.session.commit()
+            if not _updated:
+                raise _TaskCancelled()
 
+        except _TaskCancelled:
+            db.session.rollback()
+            # Drop any snapshot this cancelled run just wrote; the row stays
+            # in its cancelled/interrupted terminal state.
+            try:
+                from app.web.models.dossier import DossierSnapshot
+                DossierSnapshot.query.filter_by(task_id=task_id).delete(synchronize_session=False)
+                db.session.commit()
+            except Exception:
+                db.session.rollback()
+            logger.info(f"Task {task_id} stopped after user cancel or interruption")
         except Exception as e:
+            db.session.rollback()
+            _row = Task.query.get(task_id)
+            if _row is None or _row.status != TaskStatus.PROCESSING:
+                logger.info(f"Task {task_id} failure not recorded; row already terminal")
+                return
+            task = _row
             logger.error(f"Analysis failed: {str(e)}", exc_info=True)
             task.status = TaskStatus.FAILED
             task.error = str(e)
@@ -657,6 +756,15 @@ def start_analysis():
             400,
         )
 
+    platform = str(data["platform"] or "").strip().lower()
+    profile_id = str(data["profile_id"] or "").strip()
+    if not profile_id or len(profile_id) > 255:
+        return jsonify({"error": "profile_id must be 1-255 characters"}), 400
+    if platform not in _SUPPORTED_PLATFORMS:
+        return jsonify({"error": f"Unsupported platform: {platform}"}), 400
+
+    _recover_and_retain()
+
     # Mode: explicit request value wins, else the user's saved default.
     mode = data.get("mode")
     if mode is None:
@@ -685,8 +793,8 @@ def start_analysis():
     # Create new task (Task.__init__ only accepts platform and profile_id)
     # user_id is passed through kwargs and stamped as the owner.
     task = Task(
-        platform=data["platform"].lower(),
-        profile_id=data["profile_id"],
+        platform=platform,
+        profile_id=profile_id,
         user_id=_uid(),
     )
     # Status is set to PENDING by default in __init__
@@ -748,6 +856,7 @@ def start_analysis():
 @api_bp.route("/tasks/<int:task_id>", methods=["GET"])
 def get_task(task_id):
     """Get task status and details"""
+    _recover_and_retain()
     task = _own_task(task_id)
     if task is None:
         return jsonify({"error": "Task not found"}), 404
@@ -801,6 +910,7 @@ def delete_task(task_id):
 @api_bp.route("/tasks", methods=["GET"])
 def list_tasks():
     """List all tasks with optional filtering"""
+    _recover_and_retain()
     # Get query parameters
     platform = request.args.get("platform")
     status = request.args.get("status")
@@ -852,6 +962,7 @@ def list_tasks():
 @api_bp.route("/tasks/<int:task_id>/status", methods=["GET"])
 def get_task_status(task_id):
     """Get task status only - for polling"""
+    _recover_and_retain()
     task = _own_task(task_id)
     if task is None:
         return jsonify({"error": "Task not found"}), 404
@@ -894,10 +1005,22 @@ def retry_task(task_id):
     if task is None:
         return jsonify({"error": "Task not found"}), 404
 
-    # Only allow retrying pending, failed, or stuck processing tasks
-    if task.status not in [TaskStatus.PENDING, TaskStatus.FAILED, TaskStatus.PROCESSING]:
-        msg = "Can only retry pending, failed, or processing tasks"
+    _recover_and_retain()
+    db.session.refresh(task)
+    # A run still PROCESSING with a fresh heartbeat has a live worker.
+    # Retrying it would start a second writer on the same row and spend
+    # credits twice, so refuse until the run is interrupted or finished.
+    if task.status == TaskStatus.PROCESSING:
+        return jsonify({"error": "Run is still in progress. Wait for it to finish or cancel it first."}), 409
+    if task.status not in [TaskStatus.PENDING, TaskStatus.FAILED]:
+        msg = "Can only retry pending or failed tasks"
         return jsonify({"error": msg}), 400
+
+    # Mode: caller value wins, then the user's saved default, then deep.
+    req = request.get_json(silent=True) or {}
+    mode = req.get("mode") or load_user_context(_uid())["default_mode"]
+    if mode not in ("quick", "deep"):
+        return jsonify({"error": "mode must be 'quick' or 'deep'"}), 400
 
     logger.info(f"Retrying task {task.id} (status: {task.status.value})")
     
@@ -915,8 +1038,8 @@ def retry_task(task_id):
         # Pass app instance to thread for context
         app_instance = current_app._get_current_object()
         thread = threading.Thread(
-            target=run_analysis, 
-            args=(task.id, task.platform, task.profile_id, app_instance)
+            target=run_analysis,
+            args=(task.id, task.platform, task.profile_id, app_instance, mode)
         )
         thread.daemon = True
         thread.start()
@@ -1173,27 +1296,8 @@ def get_results(task_id):
         except Exception as e:
             logger.error(f"Error reading results for task {task_id}: {e}")
 
-    # If no data found, return empty structure to prevent frontend errors
-    return jsonify({
-        "profile_info": {
-            "username": task.profile_id,
-            "followers": 0,
-            "following": 0, 
-            "posts": 0
-        },
-        "sentiment": {
-            "overall": "neutral",
-            "positive": 0,
-            "neutral": 100,
-            "negative": 0
-        },
-        "content_analysis": {},
-        "authenticity": {},
-        "predictions": {},
-        "metadata": {
-            "error": "No result data available"
-        }
-    })
+    # No stored data: say so honestly instead of fabricating neutral numbers.
+    return jsonify({"error": "No result data available for this task"}), 404
 
 
 @api_bp.route("/tasks/<int:task_id>/download", methods=["GET"])
@@ -1232,7 +1336,10 @@ def download_results(task_id):
                 html_content,
                 mimetype="text/html",
                 headers={
-                    "Content-Disposition": f"attachment; filename=dossier_{task.profile_id}.html"
+                    "Content-Disposition": (
+                        "attachment; filename=dossier_"
+                        + _safe_download_name(task.profile_id, "profile") + ".html"
+                    )
                 }
             )
         except Exception as e:
@@ -1252,7 +1359,11 @@ def download_results(task_id):
         payload,
         mimetype="application/json",
         headers={
-            "Content-Disposition": f"attachment; filename=analysis_{task.platform}_{task.profile_id}.json"
+            "Content-Disposition": (
+                "attachment; filename=analysis_"
+                + _safe_download_name(task.platform, "platform") + "_"
+                + _safe_download_name(task.profile_id, "profile") + ".json"
+            )
         },
     )
 
@@ -1297,7 +1408,8 @@ def health_check():
         db.session.execute(db.text("SELECT 1"))
         db_status = "healthy"
     except Exception as e:
-        db_status = f"unhealthy: {str(e)}"
+        logger.warning(f"Health check database probe failed: {e}")
+        db_status = "unhealthy"
     
     return jsonify({
         "status": "healthy" if db_status == "healthy" else "degraded",
@@ -2074,6 +2186,16 @@ def apify_run():
           {"platform": "tiktok", "username": "xxx"}  (uses mapped actor)
     NOTE: this spends Apify credits per run."""
     data = request.get_json() or {}
+    # Every run spends the operator's Apify balance. Cap calls per user the
+    # same way analysis starts are capped, and allow only the actors this
+    # app itself uses. An arbitrary-actor proxy would hand any signed-in
+    # user a paid scraping budget with no limit.
+    retry_after = throttle(f"apify:{_uid()}", 10, 600)
+    if retry_after:
+        return (jsonify({"error": "Too many Apify runs. Wait a moment."}),
+                429, {"Retry-After": str(retry_after)})
+    if data.get("actor") and not _actor_allowed(str(data["actor"])):
+        return jsonify({"error": "Actor not allowed"}), 403
     from app.core.scrape_client import get_apify_client, ApifyError
     client = get_apify_client()
     if not client.is_configured:
@@ -2086,7 +2208,38 @@ def apify_run():
             return jsonify(client.scrape_profile(data["platform"], data["username"], int(data.get("max_results", 20))))
         return jsonify({"error": "Provide {'actor','input'} or {'platform','username'}"}), 400
     except Exception as e:
-        return jsonify({"error": str(e)[:500]}), 502
+        # Provider errors can carry account and request details. Log them,
+        # answer with a plain message.
+        logger.warning(f"Apify run failed for user {_uid()}: {e}")
+        return jsonify({"error": "Apify run failed; see server log"}), 502
+
+
+def _safe_download_name(raw, fallback):
+    """Keep only filename-safe characters so a crafted profile id cannot
+    break the Content-Disposition header."""
+    cleaned = re.sub(r"[^A-Za-z0-9._-]", "_", str(raw or ""))[:120].strip("._")
+    return cleaned or fallback
+
+
+def _actor_allowed(actor_id):
+    """True when a requested Apify actor is one this app itself uses."""
+    from app.core.scrape_client import APIFY_ACTORS
+    allowed = set(APIFY_ACTORS.values())
+    for platform in APIFY_ACTORS:
+        env_actor = os.getenv(f"APIFY_ACTOR_{platform.upper()}")
+        if env_actor:
+            allowed.add(env_actor)
+    return bool(actor_id) and str(actor_id) in allowed
+
+
+_SUPPORTED_PLATFORMS = {
+    "twitter", "instagram", "tiktok", "youtube", "linkedin", "facebook",
+    "reddit", "pinterest", "snapchat", "threads", "bluesky", "twitch",
+    "kick", "github", "linktree", "komi", "pillar", "linkbio", "google",
+    "tiktok_shop", "amazon_shop",
+    # Common aliases the collectors already accept.
+    "x", "fb", "ig", "yt",
+}
 
 
 @api_bp.route("/platforms", methods=["GET"])

@@ -66,7 +66,9 @@ const TasksList: React.FC = () => {
     const shouldPoll =
       hasActiveTasks || filter.status === 'processing' || filter.status === 'pending';
     if (!shouldPoll) return;
-    const intervalId = setInterval(() => loadTasks(false), 4000);
+    const intervalId = setInterval(() => {
+      if (document.visibilityState !== 'hidden') loadTasks(false);
+    }, 4000);
     return () => clearInterval(intervalId);
   }, [hasActiveTasks, filter.status, loadTasks]);
 

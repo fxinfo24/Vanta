@@ -115,6 +115,14 @@ def create_app(test_config=None):
     # silently used SQLite - two processes then served different databases.
     load_dotenv()
 
+    # Fail closed in production: a known fallback secret would let anyone
+    # forge sessions. The dev fallback below stays for local runs and tests,
+    # which are not production.
+    _is_prod = (os.environ.get("FLASK_ENV") or "").strip().lower() == "production"
+    _secret = os.environ.get("SECRET_KEY") or os.environ.get("JWT_SECRET_KEY")
+    if _is_prod and not _secret:
+        raise RuntimeError("SECRET_KEY (or JWT_SECRET_KEY) must be set when FLASK_ENV=production")
+
     # Create Flask app instance
     app = Flask(
         __name__,
@@ -134,7 +142,7 @@ def create_app(test_config=None):
 
     # Load default configuration
     app.config.from_mapping(
-        SECRET_KEY=os.environ.get("SECRET_KEY", "dev-key-for-development-only"),
+        SECRET_KEY=_secret or "dev-key-for-development-only",
         SQLALCHEMY_DATABASE_URI=database_uri(f"sqlite:///{db_path}"),
         # A pooled Postgres endpoint drops idle connections; without pre-ping the
         # first query after a quiet spell fails with a dead-connection error.
@@ -264,6 +272,17 @@ def create_app(test_config=None):
             _PasswordResetToken.__table__.create(bind=db.engine, checkfirst=True)
         except Exception as e:
             logger.warning(f"users/user_settings/password_reset_token table creation failed: {e}")
+
+        # A restart kills in-process analysis threads and can leave rows in
+        # PROCESSING with no live worker. Mark those interrupted at startup;
+        # reads and the retention job run the same sweep later.
+        try:
+            from .models.dossier import recover_stale_tasks
+            _recovered = recover_stale_tasks(db.session)
+            if _recovered:
+                logger.warning(f"Marked {_recovered} interrupted task(s) as failed at startup")
+        except Exception as e:
+            logger.warning(f"Stale-task recovery at startup failed: {e}")
 
     return app
 

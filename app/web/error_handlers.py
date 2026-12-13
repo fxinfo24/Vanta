@@ -2,7 +2,7 @@
 Error handlers for the web application
 """
 
-from flask import render_template, Flask, jsonify
+from flask import render_template, Flask, jsonify, request
 
 
 class HTTPError:
@@ -13,88 +13,56 @@ class HTTPError:
 
 
 def register_handlers(app: Flask):
-    """Register error handlers with Flask app"""
+    """Register error handlers with Flask app.
+
+    One handler per status code. Each branches on the request type, so API
+    callers always get JSON and browsers get the error page. Registering two
+    handlers for one code silently keeps only the last one in Flask.
+    """
+
+    def _page(code, name, description):
+        return (
+            render_template(
+                "error.html",
+                error={"code": code, "name": name, "description": description},
+            ),
+            code,
+        )
+
+    def _json(code, message):
+        return jsonify({"error": message, "code": code}), code
 
     @app.errorhandler(404)
     def page_not_found(e):
         """Handle 404 errors"""
-        return (
-            render_template(
-                "error.html",
-                error={
-                    "code": 404,
-                    "name": "Page Not Found",
-                    "description": "The requested page does not exist.",
-                },
-            ),
-            404,
-        )
+        if request_wants_json():
+            return _json(404, "Not found")
+        return _page(404, "Page Not Found", "The requested page does not exist.")
 
     @app.errorhandler(403)
     def forbidden(e):
         """Handle 403 errors"""
-        return (
-            render_template(
-                "error.html",
-                error={
-                    "code": 403,
-                    "name": "Forbidden",
-                    "description": "You do not have permission to access this resource.",
-                },
-            ),
-            403,
-        )
+        if request_wants_json():
+            return _json(403, "Forbidden")
+        return _page(403, "Forbidden", "You do not have permission to access this resource.")
 
     @app.errorhandler(500)
     def internal_server_error(e):
         """Handle 500 errors"""
-        return (
-            render_template(
-                "error.html",
-                error={
-                    "code": 500,
-                    "name": "Internal Server Error",
-                    "description": "An unexpected error occurred. Our team has been notified.",
-                },
-            ),
-            500,
-        )
+        if request_wants_json():
+            return _json(500, "Internal server error")
+        return _page(500, "Internal Server Error", "An unexpected error occurred. Our team has been notified.")
 
     @app.errorhandler(400)
     def bad_request(e):
         """Handle 400 errors"""
-        return (
-            render_template(
-                "error.html",
-                error={
-                    "code": 400,
-                    "name": "Bad Request",
-                    "description": "The request could not be understood by the server.",
-                },
-            ),
-            400,
-        )
-
-    # Handle API errors with JSON responses
-    @app.errorhandler(404)
-    def api_not_found(e):
-        """Handle 404 errors for API requests"""
         if request_wants_json():
-            return jsonify({"error": "Not found", "code": 404}), 404
-        return page_not_found(e)
-
-    @app.errorhandler(500)
-    def api_server_error(e):
-        """Handle 500 errors for API requests"""
-        if request_wants_json():
-            return jsonify({"error": "Internal server error", "code": 500}), 500
-        return internal_server_error(e)
+            return _json(400, "Bad request")
+        return _page(400, "Bad Request", "The request could not be understood by the server.")
 
 
 def request_wants_json():
     """Check if the request is expecting JSON response"""
-    from flask import request
-
     # Check if the request has Accept header with application/json
     # or if the request is an XHR request
     return (

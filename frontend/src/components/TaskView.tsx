@@ -51,6 +51,7 @@ const TaskView: React.FC = () => {
   useEffect(() => {
     loadTask();
     const interval = setInterval(() => {
+      if (document.visibilityState === 'hidden') return;
       if (status === 'pending' || status === 'processing') loadTask();
     }, 4000);
     return () => clearInterval(interval);

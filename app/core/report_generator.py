@@ -22,7 +22,11 @@ class DossierReportGenerator:
         os.makedirs(template_dir, exist_ok=True)
         
         self.env = Environment(
-            loader=FileSystemLoader(os.path.dirname(os.path.abspath(__file__)) + "/../../web/templates")
+            loader=FileSystemLoader(os.path.dirname(os.path.abspath(__file__)) + "/../../web/templates"),
+            # Profile bios, post text and model output are untrusted input.
+            # Escaping by default stops a crafted bio from becoming script in
+            # a downloaded report someone opens in a browser.
+            autoescape=True,
         )
         
     def generate_html_report(self, report_data: Dict[str, Any]) -> str:
@@ -39,8 +43,10 @@ class DossierReportGenerator:
             return template.render(data=display_data, generated_at=datetime.now().strftime("%Y-%m-%d %H:%M"))
             
         except Exception as e:
-            logger.error(f"Report generation failed: {e}")
-            return f"<h1>Error generating report</h1><p>{str(e)}</p>"
+            logger.error(f"Report generation failed: {e}", exc_info=True)
+            # Never echo exception text into HTML: it can carry paths and is
+            # unescaped content in an otherwise escaped document.
+            return "<h1>Error generating report</h1><p>See the server log for details.</p>"
 
     def _prepare_data_for_display(self, data: Dict) -> Dict:
         """Format data for easier rendering with strict null safety"""

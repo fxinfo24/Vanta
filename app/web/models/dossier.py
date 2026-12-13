@@ -607,6 +607,39 @@ class CrossPlatformProfile(db.Model):
 # so trend history survives their deletion. These helpers are pure functions of
 # a session so both the Celery beat job and tests can call them.
 
+def recover_stale_tasks(session, stale_minutes: int = 15, now: datetime = None) -> int:
+    """Mark PROCESSING tasks whose heartbeat stopped as interrupted.
+
+    On the free single-process deployment an analysis runs in a thread inside
+    the web process. A restart, deploy or sleep kills that thread and leaves
+    the row in PROCESSING forever (this is the stuck task 39 class of fault).
+    Progress writes refresh ``updated_at`` as a heartbeat, so a row whose
+    heartbeat is older than the window has no live worker. It is marked
+    FAILED with a clear reason and is never auto-restarted, because a restart
+    would spend provider credits a second time without the user asking.
+    """
+    from . import Task, TaskStatus
+
+    now = now or datetime.utcnow()
+    cutoff = now - timedelta(minutes=max(int(stale_minutes), 1))
+    recovered = 0
+    running = session.query(Task).filter(Task.status == TaskStatus.PROCESSING).all()
+    for task in running:
+        heartbeat = task.updated_at or task.started_at or task.created_at
+        if heartbeat is None or heartbeat >= cutoff:
+            continue  # alive, or too new to judge
+        task.status = TaskStatus.FAILED
+        task.error = "Run interrupted (server restarted). Retry to run it again."
+        task.message = "Interrupted: server restarted during run"
+        task.completed_at = now
+        if task.started_at:
+            task.duration = (now - task.started_at).total_seconds()
+        recovered += 1
+    if recovered:
+        session.commit()
+    return recovered
+
+
 def purge_expired_results(session, now: datetime = None, raw_days: int = 30,
                           quote_days: int = 90) -> dict:
     """Delete collected posts and verbatim quotes past their retention windows.
