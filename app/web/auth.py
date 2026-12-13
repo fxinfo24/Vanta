@@ -80,6 +80,11 @@ def create_access_token(data: Dict[str, Any], expires_delta: Optional[timedelta]
     fingerprint; tokens without it are rejected by get_current_user.
     """
     to_encode = data.copy()
+    # PyJWT >= 2.10 rejects a non-string `sub` on decode. The id is stored in
+    # the token as an int by every caller ({"sub": user.id}); normalize here
+    # so encode/decode agree, and get_current_user casts back to int.
+    if "sub" in to_encode:
+        to_encode["sub"] = str(to_encode["sub"])
     if user is not None:
         to_encode["tv"] = token_version(user)
     
@@ -210,7 +215,10 @@ def get_current_user(token: str, db: Session) -> User:
     """Get current user from JWT token"""
     try:
         payload = verify_token(token)
-        user_id: int = payload.get("sub")
+        try:
+            user_id: int = int(payload.get("sub"))
+        except (TypeError, ValueError):
+            raise AuthenticationError("Invalid token payload")
         
         if user_id is None:
             raise AuthenticationError("Invalid token payload")
@@ -472,22 +480,17 @@ def consume_reset_token(db: Session, raw: str) -> Optional[User]:
     return user
 
 
-def send_password_reset_email(to_email: str, reset_url: str) -> None:
-    """Send the reset link through Resend or Brevo (whichever is configured).
+def _send_email(to_email: str, subject: str, text_body: str) -> None:
+    """One sender for reset + team-invite mail (Resend, else Brevo).
 
-    Raises EmailNotConfigured when neither key exists - the API turns that into
-    an explicit 503 rather than pretending an email went out.
+    Raises EmailNotConfigured when neither key exists, so callers answer 503
+    instead of pretending a message went out. Provider error bodies are
+    raised as EmailDeliveryError and never shown to clients (api.py maps
+    them to a generic 502).
     """
     import requests
 
     sender = os.getenv("RESET_FROM_EMAIL") or "Vanta <onboarding@resend.dev>"
-    subject = "Reset your Vanta password"
-    text_body = (
-        "Use the link below to set a new password. It expires in "
-        f"{RESET_TOKEN_TTL_MINUTES} minutes and can be used once.\n\n{reset_url}\n\n"
-        "If you did not request this, you can ignore this email."
-    )
-
     resend_key = os.getenv("RESEND_API_KEY")
     brevo_key = os.getenv("BREVO_API_KEY")
 
@@ -520,5 +523,32 @@ def send_password_reset_email(to_email: str, reset_url: str) -> None:
 
     raise EmailNotConfigured(
         "No email provider configured. Set RESEND_API_KEY (or BREVO_API_KEY) and "
-        "RESET_FROM_EMAIL on this service to enable emailed reset links."
+        "RESET_FROM_EMAIL on this service to enable emailed links."
+    )
+
+
+def send_team_invitation_email(to_email: str, accept_url: str, team_name: str) -> None:
+    """Team invite link. Single-use, expires in 7 days, and only the team
+    addressed in the link can accept it (checked server-side)."""
+    _send_email(
+        to_email,
+        f"You were invited to join {team_name} on Vanta",
+        f"You were invited to join the team \"{team_name}\" on Vanta.\n\n"
+        f"Open this link while signed in with {to_email} to accept. It expires in 7 days and can be used once.\n\n{accept_url}\n\n"
+        "If you did not expect this, you can ignore this email.",
+    )
+
+
+def send_password_reset_email(to_email: str, reset_url: str) -> None:
+    """Send the reset link through Resend or Brevo (whichever is configured).
+
+    Raises EmailNotConfigured when neither key exists - the API turns that into
+    an explicit 503 rather than pretending an email went out.
+    """
+    _send_email(
+        to_email,
+        "Reset your Vanta password",
+        "Use the link below to set a new password. It expires in "
+        f"{RESET_TOKEN_TTL_MINUTES} minutes and can be used once.\n\n{reset_url}\n\n"
+        "If you did not request this, you can ignore this email.",
     )

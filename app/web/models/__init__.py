@@ -125,6 +125,68 @@ class Task(db.Model):
     def __repr__(self):
         return f"<Task {self.id}: {self.platform}/{self.profile_id} - {self.status}>"
 
+# ---------------------------------------------------------------------------
+# Enterprise teams (built for real on the live `task` table).
+# The archived archive/enterprise/team_management.py pointed its sharing rows
+# at a legacy `analyses` table that the live app never uses, and ran on its
+# own engine. These models use this app's `db`, and a share attaches a real
+# Task row to a team. Roles: owner (creator), admin, member. Only owner/admin
+# may invite or remove members; the team owner can never be removed.
+# ---------------------------------------------------------------------------
+class Team(db.Model):
+    __tablename__ = "teams"
+    id = db.Column(db.Integer, primary_key=True)
+    name = db.Column(db.String(100), nullable=False)
+    description = db.Column(db.Text, nullable=True)
+    created_by = db.Column(db.Integer, db.ForeignKey('users.id', name='fk_team_created_by'), nullable=False, index=True)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    def to_dict(self):
+        return {"id": self.id, "name": self.name, "description": self.description,
+                "created_by": self.created_by,
+                "created_at": self.created_at.isoformat() if self.created_at else None}
+
+
+class TeamMember(db.Model):
+    __tablename__ = "team_members"
+    __table_args__ = (db.UniqueConstraint('team_id', 'user_id', name='uq_team_member'),)
+    id = db.Column(db.Integer, primary_key=True)
+    team_id = db.Column(db.Integer, db.ForeignKey('teams.id', name='fk_member_team'), nullable=False, index=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('users.id', name='fk_member_user'), nullable=False, index=True)
+    role = db.Column(db.String(20), nullable=False, default='member')  # owner | admin | member
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    def to_dict(self):
+        return {"team_id": self.team_id, "user_id": self.user_id, "role": self.role,
+                "created_at": self.created_at.isoformat() if self.created_at else None}
+
+
+class TeamInvitation(db.Model):
+    """Invite by email. Only a SHA-256 hash of the token is stored (same rule
+    as password resets); the raw token travels only in the emailed link."""
+    __tablename__ = "team_invitations"
+    id = db.Column(db.Integer, primary_key=True)
+    team_id = db.Column(db.Integer, db.ForeignKey('teams.id', name='fk_invite_team'), nullable=False, index=True)
+    email = db.Column(db.String(255), nullable=False)
+    role = db.Column(db.String(20), nullable=False, default='member')
+    token_hash = db.Column(db.String(64), unique=True, nullable=False, index=True)
+    invited_by = db.Column(db.Integer, db.ForeignKey('users.id', name='fk_invite_by'), nullable=False)
+    expires_at = db.Column(db.DateTime, nullable=False)
+    accepted_at = db.Column(db.DateTime, nullable=True)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+
+
+class TeamTask(db.Model):
+    """A live Task shared with a team. The task keeps its owner; members of
+    the team can read it through the same scoped /tasks endpoints."""
+    __tablename__ = "team_tasks"
+    __table_args__ = (db.UniqueConstraint('team_id', 'task_id', name='uq_team_task'),)
+    id = db.Column(db.Integer, primary_key=True)
+    team_id = db.Column(db.Integer, db.ForeignKey('teams.id', name='fk_teamtask_team'), nullable=False, index=True)
+    task_id = db.Column(db.Integer, db.ForeignKey('task.id', name='fk_teamtask_task'), nullable=False, index=True)
+    shared_by = db.Column(db.Integer, db.ForeignKey('users.id', name='fk_teamtask_by'), nullable=False)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+
+
 # Import other models to ensure they are registered
 from .user import User, UserSettings, PasswordResetToken  # noqa: E402,F401
 from .dossier import DossierSnapshot, CrossPlatformProfile

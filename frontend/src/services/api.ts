@@ -361,6 +361,35 @@ class ApiService {
     }
   }
 
+  async listTeams(): Promise<ApiResponse<any>> {
+    try { const r = await this.api.get('/enterprise/teams'); return { success: true, data: r.data }; }
+    catch (e) { return this.handleError(e); }
+  }
+  async createTeam(name: string, description?: string): Promise<ApiResponse<any>> {
+    try { const r = await this.api.post('/enterprise/teams', { name, description }); return { success: true, data: r.data }; }
+    catch (e) { return this.handleError(e); }
+  }
+  async getTeam(teamId: number): Promise<ApiResponse<any>> {
+    try { const r = await this.api.get(`/enterprise/teams/${teamId}`); return { success: true, data: r.data }; }
+    catch (e) { return this.handleError(e); }
+  }
+  async inviteToTeam(teamId: number, email: string, role: string): Promise<ApiResponse<any>> {
+    try { const r = await this.api.post(`/enterprise/teams/${teamId}/invitations`, { email, role }); return { success: true, data: r.data }; }
+    catch (e) { return this.handleError(e); }
+  }
+  async acceptTeamInvite(token: string): Promise<ApiResponse<any>> {
+    try { const r = await this.api.post('/enterprise/invitations/accept', { token }); return { success: true, data: r.data }; }
+    catch (e) { return this.handleError(e); }
+  }
+  async shareTaskToTeam(teamId: number, taskId: number): Promise<ApiResponse<any>> {
+    try { const r = await this.api.post(`/enterprise/teams/${teamId}/tasks`, { task_id: taskId }); return { success: true, data: r.data }; }
+    catch (e) { return this.handleError(e); }
+  }
+  async removeTeamMember(teamId: number, userId: number): Promise<ApiResponse<any>> {
+    try { const r = await this.api.delete(`/enterprise/teams/${teamId}/members/${userId}`); return { success: true, data: r.data }; }
+    catch (e) { return this.handleError(e); }
+  }
+
   // Error handling
   private handleError(error: any): ApiResponse<never> {
     console.error('API Error:', error);

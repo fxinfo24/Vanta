@@ -1,0 +1,14 @@
+{
+  "expo": {
+    "name": "Vanta",
+    "slug": "vanta",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "automatic",
+    "scheme": "vanta",
+    "ios": { "supportsTablet": true, "bundleIdentifier": "com.vanta.app" },
+    "android": { "package": "com.vanta.app", "adaptiveIcon": { "backgroundColor": "#020617" } },
+    "plugins": ["expo-router"],
+    "extra": { "apiUrl": "https://vanta-api-tqy9.onrender.com/api", "environment": "production" }
+  }
+}

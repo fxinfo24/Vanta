@@ -4,6 +4,7 @@ import { Outlet, useNavigate, useLocation } from 'react-router-dom';
 import {
   ChartBarIcon,
   ListBulletIcon,
+  UsersIcon,
   ChevronDownIcon,
   Cog6ToothIcon,
   ArrowRightOnRectangleIcon,
@@ -123,6 +124,17 @@ const Layout: React.FC = () => {
             >
               <ListBulletIcon className="h-4 w-4 md:mr-2" />
               <span className="hidden md:inline">Tasks</span>
+            </button>
+            <button
+              onClick={() => navigate('/teams')}
+              aria-label="Teams"
+              className={`flex items-center px-2.5 md:px-4 py-2 rounded-lg text-sm font-medium transition-all duration-300 ${isActive('/teams')
+                ? 'bg-primary-500/20 text-white shadow-[0_0_20px_rgba(99,102,241,0.3)] border border-primary-500/30'
+                : 'text-white/60 hover:text-white hover:bg-white/5'
+                }`}
+            >
+              <UsersIcon className="h-4 w-4 md:mr-2" />
+              <span className="hidden md:inline">Teams</span>
             </button>
           </div>
 

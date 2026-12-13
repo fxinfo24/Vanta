@@ -1589,3 +1589,90 @@ def test_safe_task_error_hides_raw_provider_bodies():
     shown_empty = _safe_task_error(empty)
     assert "private" in shown_empty
     assert "No report was generated" in shown_empty
+
+# ============================================================================
+# ENTERPRISE TEAMS (create, invite/accept, share shared reads, guards)
+# ============================================================================
+
+def _extra_user(app, email, username):
+    """Create a second user and return (id, bearer headers)."""
+    from app.web.auth import auth_session, create_user, create_access_token
+    from app.web.models.user import User as _U
+    s = auth_session()
+    user = s.query(_U).filter_by(email=email).first()
+    if user is None:
+        user = create_user(email, "password123", username, db=s)
+    token = create_access_token({"sub": user.id}, user=user)
+    uid = user.id
+    s.close()
+    return uid, {"Authorization": f"Bearer {token}"}
+
+
+def test_team_create_list_and_detail_are_scoped(client, app, monkeypatch):
+    """Creator is owner; a second user cannot see or open the team (404 hiding)."""
+    resp = client.post("/api/enterprise/teams", json={"name": "Alpha", "description": "x"})
+    assert resp.status_code == 201
+    team_id = json.loads(resp.data)["team"]["id"]
+    with app.app_context():
+        from app.web.models import TeamMember
+        assert TeamMember.query.filter_by(team_id=team_id).first().role == "owner"
+    _, headers = _extra_user(app, "other2@example.com", "other2")
+    other_client = app.test_client()
+    listed = json.loads(other_client.get("/api/enterprise/teams", headers=headers).data)
+    assert listed["teams"] == []
+    assert other_client.get(f"/api/enterprise/teams/{team_id}", headers=headers).status_code == 404
+
+
+def test_team_share_gives_member_read_but_not_owner_writes(client, app, monkeypatch):
+    """Shared run: member reads it via /tasks; retry stays owner-only; outsider 404."""
+    from app.web.models import db, Task, TaskStatus, TeamMember, Team
+    mate_id, mate_headers = _extra_user(app, "mate@example.com", "mate")
+    with app.app_context():
+        team = Team(name="ShareTeam", created_by=app.config["TEST_USER_ID"])
+        db.session.add(team); db.session.flush()
+        db.session.add(TeamMember(team_id=team.id, user_id=app.config["TEST_USER_ID"], role="owner"))
+        db.session.add(TeamMember(team_id=team.id, user_id=mate_id, role="member"))
+        task = Task(platform="twitter", profile_id="shared_run",
+                    status=TaskStatus.COMPLETED, user_id=app.config["TEST_USER_ID"])
+        task.result_data = {"profile": "x"}; task.has_result = True
+        db.session.add(task); db.session.commit()
+        team_id, task_id = team.id, task.id
+    raw = app.test_client()
+    assert raw.get(f"/api/tasks/{task_id}", headers=mate_headers).status_code == 404
+    share = client.post(f"/api/enterprise/teams/{team_id}/tasks", json={"task_id": task_id})
+    assert share.status_code == 201
+    assert raw.get(f"/api/tasks/{task_id}", headers=mate_headers).status_code == 200
+    retry = raw.post(f"/api/tasks/{task_id}/retry", headers=mate_headers, json={})
+    assert retry.status_code in (404, 409)
+
+
+def test_team_invite_accept_requires_matching_email_and_single_use(client, app, monkeypatch):
+    """Raw token never stored; wrong inbox 403; right inbox accepts once."""
+    import hashlib
+    from app.web.models import db, Team, TeamMember, TeamInvitation
+
+    captured = {}
+    def fake_send(to_email, accept_url, team_name):
+        captured["to"] = to_email; captured["url"] = accept_url
+    monkeypatch.setattr("app.web.auth.send_team_invitation_email", fake_send, raising=False)
+    mate_id, mate_headers = _extra_user(app, "mate@example.com", "mate")
+    with app.app_context():
+        team = Team(name="InviteTeam", created_by=app.config["TEST_USER_ID"])
+        db.session.add(team); db.session.flush()
+        db.session.add(TeamMember(team_id=team.id, user_id=app.config["TEST_USER_ID"], role="owner"))
+        db.session.commit(); team_id = team.id
+    resp = client.post(f"/api/enterprise/teams/{team_id}/invitations",
+                        json={"email": "mate@example.com", "role": "member"})
+    assert resp.status_code == 201, resp.data
+    token = captured["url"].split("accept=")[-1]
+    with app.app_context():
+        stored = TeamInvitation.query.first()
+        assert stored.token_hash == hashlib.sha256(token.encode()).hexdigest()
+    # wrong inbox (the inviting owner) -> 403
+    bad = client.post("/api/enterprise/invitations/accept", json={"token": token})
+    assert bad.status_code == 403
+    raw = app.test_client()
+    ok = raw.post("/api/enterprise/invitations/accept", headers=mate_headers, json={"token": token})
+    assert ok.status_code == 200, ok.data
+    again = raw.post("/api/enterprise/invitations/accept", headers=mate_headers, json={"token": token})
+    assert again.status_code == 400

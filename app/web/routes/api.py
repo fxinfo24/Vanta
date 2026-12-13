@@ -17,7 +17,7 @@ import time
 import logging
 
 from app.core.analyzer import SocialMediaAnalyzer
-from ..models import db, Task, TaskStatus
+from ..models import db, Task, TaskStatus, Team, TeamMember, TeamInvitation, TeamTask
 from ..models.user import User, UserSettings
 from ..auth import (auth_session, authenticate_user, create_access_token,
                     create_user, get_or_create_settings, load_user_context,
@@ -87,8 +87,22 @@ def _uid():
 
 
 def _own_task(task_id):
-    """Fetch a task only if it belongs to the current user (404 otherwise,
-    so task existence doesn't leak across users)."""
+    """Fetch a task the current user may read (404 otherwise, so task
+    existence doesn't leak across users). A task is readable by its owner,
+    or by any member of a team it was shared with (enterprise)."""
+    task = Task.query.get(task_id)
+    if task is None:
+        return None
+    if task.user_id == _uid():
+        return task
+    from ..models import TeamMember, TeamTask
+    shared = (TeamTask.query.join(TeamMember, TeamMember.team_id == TeamTask.team_id)
+              .filter(TeamTask.task_id == task_id, TeamMember.user_id == _uid()).first())
+    return task if shared else None
+
+
+def _own_task_owner(task_id):
+    """Owner-only fetch for mutating actions (retry/cancel/delete/share-source)."""
     task = Task.query.get(task_id)
     if task is None or task.user_id != _uid():
         return None
@@ -895,7 +909,7 @@ def delete_task(task_id):
     still contains the subject's engagement data. Only finished work can be deleted;
     a run in flight must be cancelled first so the worker cannot rewrite it.
     """
-    task = _own_task(task_id)
+    task = _own_task_owner(task_id)
     if task is None:
         return jsonify({"error": "Task not found"}), 404
     if task.status in (TaskStatus.PENDING, TaskStatus.PROCESSING):
@@ -1003,7 +1017,7 @@ def get_task_status(task_id):
 @api_bp.route("/tasks/<int:task_id>/cancel", methods=["POST"])
 def cancel_task(task_id):
     """Cancel a pending or processing task"""
-    task = _own_task(task_id)
+    task = _own_task_owner(task_id)
     if task is None:
         return jsonify({"error": "Task not found"}), 404
 
@@ -1024,7 +1038,7 @@ def cancel_task(task_id):
 @api_bp.route("/tasks/<int:task_id>/retry", methods=["POST"])
 def retry_task(task_id):
     """Retry a stuck or failed task using threading (bypass Celery)"""
-    task = _own_task(task_id)
+    task = _own_task_owner(task_id)
     if task is None:
         return jsonify({"error": "Task not found"}), 404
 
@@ -2264,6 +2278,159 @@ _SUPPORTED_PLATFORMS = {
     # Common aliases the collectors already accept.
     "x", "fb", "ig", "yt",
 }
+
+
+# ---------------------------------------------------------------------------
+# Enterprise teams
+# ---------------------------------------------------------------------------
+# Every handler resolves membership for the signed-in user first; a non-member
+# always gets 404 (existence never leaks). Writes that mutate a task (retry,
+# cancel, delete) stay owner-only in their handlers; sharing is read access.
+
+def _team_membership(team_id):
+    return TeamMember.query.filter_by(team_id=team_id, user_id=_uid()).first()
+
+
+def _team_or_none(team_id):
+    team = Team.query.get(team_id)
+    if team is None or _team_membership(team_id) is None:
+        return None, None
+    return team, _team_membership(team_id)
+
+
+@api_bp.route("/enterprise/teams", methods=["GET", "POST"])
+def enterprise_teams():
+    if request.method == "POST":
+        data = request.get_json() or {}
+        name = str(data.get("name") or "").strip()[:100]
+        if not name:
+            return jsonify({"error": "Team name is required"}), 400
+        team = Team(name=name, description=str(data.get("description") or "").strip() or None,
+                    created_by=_uid())
+        db.session.add(team); db.session.flush()
+        db.session.add(TeamMember(team_id=team.id, user_id=_uid(), role="owner"))
+        db.session.commit()
+        return jsonify({"team": team.to_dict(), "role": "owner"}), 201
+    mine = (Team.query.join(TeamMember, TeamMember.team_id == Team.id)
+            .filter(TeamMember.user_id == _uid()).order_by(Team.id.desc()).all())
+    out = []
+    for team in mine:
+        entry = team.to_dict()
+        entry["role"] = _team_membership(team.id).role
+        entry["member_count"] = TeamMember.query.filter_by(team_id=team.id).count()
+        out.append(entry)
+    return jsonify({"teams": out})
+
+
+@api_bp.route("/enterprise/teams/<int:team_id>", methods=["GET"])
+def enterprise_get_team(team_id):
+    team, membership = _team_or_none(team_id)
+    if team is None:
+        return jsonify({"error": "Team not found"}), 404
+    members = TeamMember.query.filter_by(team_id=team.id).all()
+    tasks = (Task.query.join(TeamTask, TeamTask.task_id == Task.id)
+             .filter(TeamTask.team_id == team.id).order_by(Task.id.desc()).all())
+    return jsonify({
+        "team": team.to_dict(), "my_role": membership.role,
+        "members": [dict(m.to_dict(), email=(User.query.filter_by(id=m.user_id).first().email
+                                             if User.query.filter_by(id=m.user_id).first() else None))
+                    for m in members],
+        "tasks": [task.to_dict() for task in tasks],
+    })
+
+
+@api_bp.route("/enterprise/teams/<int:team_id>/invitations", methods=["POST"])
+def enterprise_invite(team_id):
+    team, membership = _team_or_none(team_id)
+    if team is None:
+        return jsonify({"error": "Team not found"}), 404
+    if membership.role not in ("owner", "admin"):
+        return jsonify({"error": "Only the team owner or an admin can invite members"}), 403
+    data = request.get_json() or {}
+    email = str(data.get("email") or "").strip().lower()
+    if not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", email):
+        return jsonify({"error": "Valid email is required"}), 400
+    role = str(data.get("role") or "member").strip().lower()
+    if role not in ("admin", "member"):
+        return jsonify({"error": "role must be 'admin' or 'member'"}), 400
+    from datetime import timedelta as _td
+    import secrets as _secrets
+    raw = _secrets.token_urlsafe(32)
+    from ..auth import EmailNotConfigured, EmailDeliveryError, send_team_invitation_email
+    inv = TeamInvitation(team_id=team.id, email=email, role=role,
+                         token_hash=hashlib.sha256(raw.encode()).hexdigest(),
+                         invited_by=_uid(), expires_at=datetime.utcnow() + _td(days=7))
+    db.session.add(inv); db.session.commit()
+    base = (os.getenv("FRONTEND_URL") or request.host_url).rstrip("/")
+    try:
+        send_team_invitation_email(email, f"{base}/teams?accept={raw}", team.name)
+    except EmailNotConfigured as e:
+        db.session.delete(inv); db.session.commit()
+        return jsonify({"error": str(e)}), 503
+    except Exception:
+        db.session.delete(inv); db.session.commit()
+        logger.warning("Team invitation email failed for team %s", team.id, exc_info=True)
+        return jsonify({"error": "The email provider rejected the message. Try again later."}), 502
+    return jsonify({"message": f"Invitation sent to {email}", "expires_at": inv.expires_at.isoformat()}), 201
+
+
+@api_bp.route("/enterprise/invitations/accept", methods=["POST"])
+def enterprise_accept_invitation():
+    data = request.get_json() or {}
+    raw = str(data.get("token") or "").strip()
+    if not raw:
+        return jsonify({"error": "token is required"}), 400
+    inv = TeamInvitation.query.filter_by(
+        token_hash=hashlib.sha256(raw.encode()).hexdigest()).first()
+    if inv is None or inv.accepted_at is not None or inv.expires_at < datetime.utcnow():
+        return jsonify({"error": "This invitation is invalid, expired, or already used"}), 400
+    me = User.query.filter_by(id=_uid()).first()
+    if me is None or (me.email or "").lower() != inv.email:
+        return jsonify({"error": "This invitation was sent to a different email address"}), 403
+    existing = TeamMember.query.filter_by(team_id=inv.team_id, user_id=_uid()).first()
+    if existing is None:
+        db.session.add(TeamMember(team_id=inv.team_id, user_id=_uid(), role=inv.role))
+    inv.accepted_at = datetime.utcnow()
+    db.session.commit()
+    return jsonify({"message": "Invitation accepted", "team_id": inv.team_id})
+
+
+@api_bp.route("/enterprise/teams/<int:team_id>/members/<int:user_id>", methods=["DELETE"])
+def enterprise_remove_member(team_id, user_id):
+    team, membership = _team_or_none(team_id)
+    if team is None:
+        return jsonify({"error": "Team not found"}), 404
+    if membership.role not in ("owner", "admin"):
+        return jsonify({"error": "Only the team owner or an admin can remove members"}), 403
+    target = TeamMember.query.filter_by(team_id=team.id, user_id=user_id).first()
+    if target is None:
+        return jsonify({"error": "Member not found"}), 404
+    if target.role == "owner":
+        return jsonify({"error": "The team owner cannot be removed"}), 400
+    if target.role == "admin" and membership.role != "owner":
+        return jsonify({"error": "Only the team owner can remove an admin"}), 403
+    db.session.delete(target); db.session.commit()
+    return jsonify({"message": "Member removed"})
+
+
+@api_bp.route("/enterprise/teams/<int:team_id>/tasks", methods=["POST"])
+def enterprise_share_task(team_id):
+    team, membership = _team_or_none(team_id)
+    if team is None:
+        return jsonify({"error": "Team not found"}), 404
+    data = request.get_json() or {}
+    try:
+        task_id = int(data.get("task_id"))
+    except (TypeError, ValueError):
+        return jsonify({"error": "task_id is required"}), 400
+    task = Task.query.get(task_id)
+    if task is None or task.user_id != _uid():
+        return jsonify({"error": "Task not found"}), 404  # only your own runs can be shared
+    link = TeamTask.query.filter_by(team_id=team.id, task_id=task.id).first()
+    if link is None:
+        db.session.add(TeamTask(team_id=team.id, task_id=task.id, shared_by=_uid()))
+        db.session.commit()
+    return jsonify({"message": "Task shared with team", "task_id": task.id}), 201
 
 
 @api_bp.route("/platforms", methods=["GET"])

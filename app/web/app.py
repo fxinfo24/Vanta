@@ -257,9 +257,12 @@ def create_app(test_config=None):
             db.create_all()
         else:
             logger.info("Schema is managed by migrations; run `flask db upgrade` after deploying")
-        # User lives on the legacy declarative Base (enterprise modules use
-        # it); create its table in the app's database so auth works in both
-        # production and tests (in-memory DB).
+        # User tables are ordinary db.Model tables now (app/web/models/user.py),
+        # so the sqlite branch's db.create_all() builds them along with `task`
+        # (whose user_id foreign key points at users.id). On Postgres Alembic
+        # owns the schema. This __table__ create is kept as a safety net for
+        # databases that predate the move (tables already exist -> checkfirst
+        # is a no-op).
         try:
             from .models.user import (
                 User as _User,

@@ -7,6 +7,7 @@ import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-d
 import Layout from '@/components/Layout';
 import { LoginView, ForgotPasswordView, ResetPasswordView } from '@/components/AuthViews';
 import { SettingsView } from '@/components/SettingsView';
+import { TeamsView } from '@/components/TeamsView';
 import { TOKEN_KEY } from '@/hooks/useAuth';
 
 // The heavy views pull in the charting library, which is most of the bundle.
@@ -49,6 +50,7 @@ const App: React.FC = () => {
             <Route path="tasks/:id" element={<TaskView />} />
             <Route path="tasks/:id/results" element={<ResultView />} />
             <Route path="settings" element={<SettingsView />} />
+            <Route path="teams" element={<TeamsView />} />
             <Route path="*" element={<Navigate to="dashboard" replace />} />
           </Route>
         </Routes>
